@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 import {
   Activity,
   BookOpen,
+  Bot,
   CalendarRange,
   Cloud,
   Compass,
@@ -19,6 +20,7 @@ import { TermTooltip } from './TermTooltip';
 export type AppTabId =
   | 'dashboard'
   | 'plan'
+  | 'coach'
   | 'analytics'
   | 'profile'
   | 'competition'
@@ -41,6 +43,7 @@ export interface LayoutProps {
 const NAV_TABS: { id: AppTabId; label: string; shortLabel: string; icon: typeof Compass }[] = [
   { id: 'dashboard', label: 'Command Center', shortLabel: 'Command', icon: Compass },
   { id: 'plan', label: 'Plan Studio', shortLabel: 'Plan', icon: CalendarRange },
+  { id: 'coach', label: 'AI Coach', shortLabel: 'Coach', icon: Bot },
   { id: 'analytics', label: 'Analytics Lab', shortLabel: 'Analytics', icon: Activity },
   { id: 'profile', label: 'Profile & Safety', shortLabel: 'Safety', icon: ShieldCheck },
   { id: 'competition', label: 'Comp Prep', shortLabel: 'Comp', icon: Trophy },
@@ -78,6 +81,7 @@ export function Layout({
     }
   }, [theme]);
 
+  const disc = athlete.primaryDiscipline ?? 'combined';
   const boulderLabel = ircraToGradeLabel(athlete.currentBoulderIrcra, gradeScale);
   const leadLabel = ircraToGradeLabel(athlete.currentLeadIrcra, gradeScale);
 
@@ -132,19 +136,39 @@ export function Layout({
                     <span className="font-mono-telemetry text-[var(--text-muted)]">
                       {athlete.age}y · {athlete.sex === 'female' ? 'F' : 'M'}
                     </span>
-                    <span className="inline-flex items-center rounded bg-[var(--accent-boulder-soft)] px-1.5 py-0.5 font-mono-telemetry text-[11px] font-semibold text-[var(--accent-boulder)]">
-                      B: {boulderLabel}
-                    </span>
-                    <span className="inline-flex items-center rounded bg-[var(--accent-lead-soft)] px-1.5 py-0.5 font-mono-telemetry text-[11px] font-semibold text-[var(--accent-lead)]">
-                      L: {leadLabel}
-                    </span>
+                    {disc !== 'lead' && (
+                      <span className="inline-flex items-center rounded bg-[var(--accent-boulder-soft)] px-1.5 py-0.5 font-mono-telemetry text-[11px] font-semibold text-[var(--accent-boulder)]">
+                        B: {boulderLabel}
+                      </span>
+                    )}
+                    {disc !== 'boulder' && (
+                      <span className="inline-flex items-center rounded bg-[var(--accent-lead-soft)] px-1.5 py-0.5 font-mono-telemetry text-[11px] font-semibold text-[var(--accent-lead)]">
+                        L: {leadLabel}
+                      </span>
+                    )}
                   </div>
                 </button>
-                <span
-                  className={`hidden xl:inline-flex items-center rounded border px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold uppercase ${phvBadgeClass}`}
-                >
-                  <TermTooltip termId="phv">{safety.phvStatus.replace('_', '-')}</TermTooltip>
-                </span>
+                {safety.isYouth ? (
+                  <span
+                    className={`hidden xl:inline-flex items-center rounded border px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold uppercase ${phvBadgeClass}`}
+                  >
+                    <TermTooltip termId="phv">{safety.phvStatus.replace('_', '-')}</TermTooltip>
+                  </span>
+                ) : safety.isMasters ? (
+                  <span
+                    title="Masters Tendon & Recovery Guardrails"
+                    className={`hidden xl:inline-flex items-center rounded border px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold uppercase ${phvBadgeClass}`}
+                  >
+                    MASTERS 35+
+                  </span>
+                ) : (
+                  <span
+                    title="Adult Tendon & Load Guardrails"
+                    className={`hidden xl:inline-flex items-center rounded border px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold uppercase ${phvBadgeClass}`}
+                  >
+                    ADULT
+                  </span>
+                )}
               </div>
             </div>
 
@@ -229,7 +253,7 @@ export function Layout({
             </div>
           </div>
 
-          {/* 6-Tab Navigation */}
+          {/* 7-Tab Navigation */}
           <nav
             aria-label="Primary sections"
             className="-mb-px flex items-center gap-1 overflow-x-auto no-scrollbar pt-1"

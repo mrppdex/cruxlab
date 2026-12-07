@@ -52,12 +52,15 @@ const REV_KEY = 'paweldos.syncRevision.cruxlab';
 const DEVICE_KEY = 'paweldos.deviceId';
 const CROSS_APP_CACHE_KEY = 'cruxlab.crossAppCache.v1';
 const CROSS_APP_QUEUE_KEY = 'cruxlab.crossAppQueue.v1';
+export const DEEPSEEK_KEY_STORAGE = 'cruxlab.deepseekApiKey.v1';
 
 type Listener = (status: CloudSyncStatus) => void;
 type CrossAppListener = (ctx: CrossAppContextSummary | null) => void;
+type SecretListener = (hasKey: boolean) => void;
 
 const listeners = new Set<Listener>();
 const crossAppListeners = new Set<CrossAppListener>();
+const secretListeners = new Set<SecretListener>();
 
 let currentStatus: CloudSyncStatus = {
   available: true,
@@ -109,6 +112,48 @@ function emitStatus(patch: Partial<CloudSyncStatus>): void {
 
 function emitCrossApp(ctx: CrossAppContextSummary | null): void {
   for (const fn of crossAppListeners) fn(ctx);
+}
+
+function readStoredDeepSeekKey(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.localStorage.getItem(DEEPSEEK_KEY_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredDeepSeekKey(apiKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (apiKey) {
+      window.localStorage.setItem(DEEPSEEK_KEY_STORAGE, apiKey);
+    } else {
+      window.localStorage.removeItem(DEEPSEEK_KEY_STORAGE);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function emitSecretChange(hasKey: boolean): void {
+  for (const fn of secretListeners) fn(hasKey);
+}
+
+function stripSecretsForUpload(state: any): any {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+  const copy = structuredClone(state);
+  delete copy.apiKey;
+  delete copy.token;
+  if (copy.runtimeConfig && typeof copy.runtimeConfig === 'object' && !Array.isArray(copy.runtimeConfig)) {
+    delete copy.runtimeConfig.apiKey;
+    delete copy.runtimeConfig.token;
+  }
+  if (copy.coachSettings && typeof copy.coachSettings === 'object' && !Array.isArray(copy.coachSettings)) {
+    delete copy.coachSettings.apiKey;
+    delete copy.coachSettings.token;
+  }
+  return copy;
 }
 
 async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -250,6 +295,84 @@ export const cloudSync = {
     return () => crossAppListeners.delete(fn);
   },
 
+  subscribeSecretChange(fn: SecretListener): () => void {
+    secretListeners.add(fn);
+    fn(Boolean(readStoredDeepSeekKey()));
+    return () => secretListeners.delete(fn);
+  },
+
+  async readSecrets(decrypt = false): Promise<Record<string, any> | null> {
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return null;
+    }
+    try {
+      const path = decrypt ? '/api/sync/secrets?mode=decrypt' : '/api/sync/secrets';
+      const res = await apiJson<{ secrets?: Record<string, any> }>(path);
+      return res?.secrets && typeof res.secrets === 'object' ? res.secrets : null;
+    } catch {
+      return null;
+    }
+  },
+
+  async hydrateDeepSeekKey(): Promise<string> {
+    const localKey = readStoredDeepSeekKey();
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return localKey;
+    }
+    try {
+      const res = await apiJson<{ secrets?: Record<string, any> }>('/api/sync/secrets?mode=decrypt');
+      const remoteKey =
+        typeof res?.secrets?.deepseek_api_key === 'string'
+          ? res.secrets.deepseek_api_key.trim()
+          : '';
+      if (remoteKey) {
+        writeStoredDeepSeekKey(remoteKey);
+        emitSecretChange(true);
+        return remoteKey;
+      }
+      if (localKey) {
+        await apiJson('/api/sync/secrets', {
+          method: 'PUT',
+          body: JSON.stringify({ secrets: { deepseek_api_key: localKey } }),
+        }).catch(() => {});
+        emitSecretChange(true);
+        return localKey;
+      }
+      emitSecretChange(false);
+      return '';
+    } catch {
+      return localKey;
+    }
+  },
+
+  async saveDeepSeekKey(apiKey: string): Promise<void> {
+    const trimmed = String(apiKey || '').trim();
+    if (!trimmed) {
+      await cloudSync.deleteDeepSeekKey();
+      return;
+    }
+    writeStoredDeepSeekKey(trimmed);
+    emitSecretChange(true);
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return;
+    }
+    await apiJson('/api/sync/secrets', {
+      method: 'PUT',
+      body: JSON.stringify({ secrets: { deepseek_api_key: trimmed } }),
+    });
+  },
+
+  async deleteDeepSeekKey(): Promise<void> {
+    writeStoredDeepSeekKey('');
+    emitSecretChange(false);
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return;
+    }
+    await apiJson('/api/sync/secrets?key=deepseek_api_key', {
+      method: 'DELETE',
+    });
+  },
+
   getStatus(): CloudSyncStatus {
     return currentStatus;
   },
@@ -302,6 +425,7 @@ export const cloudSync = {
       };
       emitStatus({ user: mapped, state: 'idle', available: true });
       await cloudSync.syncNow('hydrate');
+      void cloudSync.hydrateDeepSeekKey().catch(() => {});
       await backfillRecentUserSessions().catch(() => {});
       await cloudSync.refreshCrossAppContext().catch(() => {});
       return { user: mapped, callbackType: cbResult?.type, inviteToken: cbResult?.token };
@@ -320,6 +444,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
+    void cloudSync.hydrateDeepSeekKey().catch(() => {});
     await backfillRecentUserSessions().catch(() => {});
     await cloudSync.refreshCrossAppContext().catch(() => {});
     return mapped;
@@ -330,6 +455,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
+    void cloudSync.hydrateDeepSeekKey().catch(() => {});
     return mapped;
   },
 
@@ -342,6 +468,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
+    void cloudSync.hydrateDeepSeekKey().catch(() => {});
     await cloudSync.refreshCrossAppContext().catch(() => {});
     return mapped;
   },
@@ -362,6 +489,8 @@ export const cloudSync = {
     try {
       await logout();
     } finally {
+      writeStoredDeepSeekKey('');
+      emitSecretChange(false);
       emitStatus({ user: null, state: 'signed_out', error: null });
     }
   },
@@ -420,7 +549,7 @@ export const cloudSync = {
             body: JSON.stringify({
               baseRevision: rev,
               schemaVersion: 1,
-              state: stateToPush,
+              state: stripSecretsForUpload(stateToPush),
               deviceId: getDeviceId(),
               clientUpdatedAt: new Date().toISOString(),
             }),

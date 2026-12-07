@@ -15,7 +15,7 @@ import { computeLeadPacingBudget, simulateIfscCompetition } from '../engine/comp
 import { ircraToGradeLabel } from '../engine/grades';
 import { CitationBadge } from './CitationBadge';
 import { TermTooltip } from './TermTooltip';
-import type { CompetitionSimInput } from '../types/climbing';
+import type { CompetitionSimInput, Discipline } from '../types/climbing';
 
 interface ChecklistItem {
   id: string;
@@ -26,82 +26,167 @@ interface ChecklistItem {
   studyId?: string;
 }
 
-const COMP_CHECKLIST: ChecklistItem[] = [
-  {
-    id: 'chk-fuel',
-    phase: 'T-24h & Peaking',
-    label: 'High-Availability Carbohydrate & Hydration Fueling',
-    ariaLabel: 'High-Availability Carbohydrate & Hydration Fueling',
-    detail: (
-      <>
-        Maintain full <TermTooltip termId="reds">energy availability</TermTooltip> (3–5 g/kg CHO
-        day-before + pre-round snack). Never restrict intake.
-      </>
-    ),
-    studyId: 'mountjoy_2023',
-  },
-  {
-    id: 'chk-sleep',
-    phase: 'T-24h & Peaking',
-    label: '8.5+ Hours Sleep & Taper Check',
-    ariaLabel: '8.5+ Hours Sleep & Taper Check',
-    detail: 'Verify readiness score >= 75 and zero acute finger morning stiffness.',
-  },
-  {
-    id: 'chk-warmup-hangs',
-    phase: 'Isolation & Warm-Up',
-    label: (
-      <>
-        Neural Recruitment Hangs (3 × 5s @ 70–85% <TermTooltip termId="mvc">MVC</TermTooltip>)
-      </>
-    ),
-    ariaLabel: 'Neural Recruitment Hangs (3 x 5s @ 70-85% MVC)',
-    detail: (
-      <>
-        20mm half-crimp on portable edge with 2 min full rest — prime{' '}
-        <TermTooltip termId="rfd">RFD</TermTooltip> without pump.
-      </>
-    ),
-    studyId: 'levernier_2019',
-  },
-  {
-    id: 'chk-warmup-boulder',
-    phase: 'Isolation & Warm-Up',
-    label: (
-      <>
-        Progressive <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>-Pace Boulders (4–6
-        problems)
-      </>
-    ),
-    ariaLabel: 'Progressive Flash-Pace Boulders (4-6 problems)',
-    detail: 'Ramp from V2 to flash-2 level; stop 15 min before call-out.',
-    studyId: 'winkler_2022',
-  },
-  {
-    id: 'chk-observation',
-    phase: 'Round Execution',
-    label: (
-      <>
-        <TermTooltip termId="ifsc_lead">6-Min Lead Observation</TermTooltip> / 2-Min Boulder Preview
-      </>
-    ),
-    ariaLabel: '6-Min Lead Observation / 2-Min Boulder Preview',
-    detail: (
-      <>
-        Map clip positions, <TermTooltip termId="crux">crux</TermTooltip> hand/foot sequences, and
-        2–3 shake-out rests.
-      </>
-    ),
-  },
-  {
-    id: 'chk-active-shake',
-    phase: 'Round Execution',
-    label: 'Active Hand-Shaking Between Attempts & On Rest Jugs',
-    ariaLabel: 'Active Hand-Shaking Between Attempts & On Rest Jugs',
-    detail: 'Accelerates forearm reoxygenation and clears metabolites faster than passive rest.',
-    studyId: 'balas_2016',
-  },
-];
+function getDisciplineLabel(discipline: Discipline): string {
+  if (discipline === 'boulder') return 'Boulder Only';
+  if (discipline === 'lead') return 'Lead Only';
+  return 'Boulder + Lead';
+}
+
+function buildCompetitionChecklist(params: {
+  discipline: Discipline;
+  isYouth: boolean;
+  isMasters: boolean;
+  sex: 'female' | 'male';
+}): ChecklistItem[] {
+  const { discipline, isYouth, isMasters, sex } = params;
+  const showRedsFraming = isYouth || sex === 'female';
+
+  return [
+    {
+      id: 'chk-fuel',
+      phase: 'T-24h & Peaking',
+      label: showRedsFraming
+        ? 'High-Availability Carbohydrate & Hydration Fueling'
+        : 'Pre-Round Carbohydrate & Electrolyte Fueling',
+      ariaLabel: showRedsFraming
+        ? 'High-Availability Carbohydrate & Hydration Fueling'
+        : 'Pre-Round Carbohydrate & Electrolyte Fueling',
+      detail: showRedsFraming ? (
+        <>
+          Maintain full <TermTooltip termId="reds">energy availability</TermTooltip> (3–5 g/kg CHO
+          day-before + pre-round snack). Never restrict intake.
+        </>
+      ) : (
+        'Top off muscle glycogen (3–5 g/kg CHO the day before + digestible pre-round snack and electrolytes).'
+      ),
+      studyId: showRedsFraming ? 'mountjoy_2023' : undefined,
+    },
+    {
+      id: 'chk-sleep',
+      phase: 'T-24h & Peaking',
+      label: isYouth
+        ? '8.5+ Hours Sleep & Taper Check'
+        : isMasters
+          ? '7.5–8.5 Hours Sleep, Tendon Check & Taper'
+          : '7.5–8.5 Hours Sleep & Taper Check',
+      ariaLabel: isYouth
+        ? '8.5+ Hours Sleep & Taper Check'
+        : isMasters
+          ? '7.5-8.5 Hours Sleep, Tendon Check & Taper'
+          : '7.5-8.5 Hours Sleep & Taper Check',
+      detail: isMasters
+        ? 'Verify readiness score >= 75, check finger/pulley morning stiffness, and allow extra joint warm-up time.'
+        : 'Verify readiness score >= 75 and zero acute finger morning stiffness.',
+    },
+    {
+      id: 'chk-warmup-hangs',
+      phase: 'Isolation & Warm-Up',
+      label: (
+        <>
+          {isMasters ? 'Progressive Tendon-Safe ' : 'Neural '}Recruitment Hangs (3 × 5s @{' '}
+          {isMasters ? '65–80%' : '70–85%'} <TermTooltip termId="mvc">MVC</TermTooltip>)
+        </>
+      ),
+      ariaLabel: isMasters
+        ? 'Progressive Tendon-Safe Recruitment Hangs (3 x 5s @ 65-80% MVC)'
+        : 'Neural Recruitment Hangs (3 x 5s @ 70-85% MVC)',
+      detail: (
+        <>
+          20mm half-crimp on portable edge with 2 min full rest —{' '}
+          {isMasters
+            ? 'ramp gradually over 15 min to protect pulleys and prime '
+            : 'prime '}
+          <TermTooltip termId="rfd">RFD</TermTooltip> without pump.
+        </>
+      ),
+      studyId: 'levernier_2019',
+    },
+    {
+      id: 'chk-warmup-boulder',
+      phase: 'Isolation & Warm-Up',
+      label:
+        discipline === 'lead' ? (
+          <>
+            Progressive <TermTooltip termId="flash_onsight_rp">Onsight</TermTooltip>-Pace Warm-Up
+            Routes (3–4 easy pitches)
+          </>
+        ) : (
+          <>
+            Progressive <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>-Pace Boulders
+            (4–6 problems)
+          </>
+        ),
+      ariaLabel:
+        discipline === 'lead'
+          ? 'Progressive Onsight-Pace Warm-Up Routes (3-4 easy pitches)'
+          : 'Progressive Flash-Pace Boulders (4-6 problems)',
+      detail:
+        discipline === 'lead'
+          ? 'Build gentle forearm blood flow without deep pump; finish 15–20 min before observation.'
+          : 'Ramp from V2 to flash-2 level; stop 15 min before call-out.',
+      studyId: 'winkler_2022',
+    },
+    {
+      id: 'chk-observation',
+      phase: 'Round Execution',
+      label:
+        discipline === 'boulder' ? (
+          '2-Min Boulder Preview & First-Attempt Beta Plan'
+        ) : discipline === 'lead' ? (
+          <>
+            <TermTooltip termId="ifsc_lead">6-Min Lead Route Observation</TermTooltip> &amp; Clip
+            Mapping
+          </>
+        ) : (
+          <>
+            <TermTooltip termId="ifsc_lead">6-Min Lead Observation</TermTooltip> / 2-Min Boulder
+            Preview
+          </>
+        ),
+      ariaLabel:
+        discipline === 'boulder'
+          ? '2-Min Boulder Preview & First-Attempt Beta Plan'
+          : discipline === 'lead'
+            ? '6-Min Lead Route Observation & Clip Mapping'
+            : '6-Min Lead Observation / 2-Min Boulder Preview',
+      detail:
+        discipline === 'boulder' ? (
+          <>
+            Visualize opening sequence, Zone hold body position, and{' '}
+            <TermTooltip termId="crux">crux</TermTooltip> beta before stepping on the mat.
+          </>
+        ) : discipline === 'lead' ? (
+          <>
+            Map clip positions, <TermTooltip termId="crux">crux</TermTooltip> hand/foot sequences,
+            and 2–3 shake-out rests within the 360s clock.
+          </>
+        ) : (
+          <>
+            Map clip positions, <TermTooltip termId="crux">crux</TermTooltip> hand/foot sequences,
+            and 2–3 shake-out rests.
+          </>
+        ),
+    },
+    {
+      id: 'chk-active-shake',
+      phase: 'Round Execution',
+      label:
+        discipline === 'boulder'
+          ? 'Active Hand-Shaking & Breathing Between Attempts'
+          : discipline === 'lead'
+            ? 'Active Hand-Shaking On Rest Jugs & Pre-Crux'
+            : 'Active Hand-Shaking Between Attempts & On Rest Jugs',
+      ariaLabel:
+        discipline === 'boulder'
+          ? 'Active Hand-Shaking & Breathing Between Attempts'
+          : discipline === 'lead'
+            ? 'Active Hand-Shaking On Rest Jugs & Pre-Crux'
+            : 'Active Hand-Shaking Between Attempts & On Rest Jugs',
+      detail: 'Accelerates forearm reoxygenation and clears metabolites faster than passive rest.',
+      studyId: 'balas_2016',
+    },
+  ];
+}
 
 function formatClock(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -110,23 +195,42 @@ function formatClock(sec: number): string {
 }
 
 export function CompetitionPrepView() {
-  const { athlete, benchmarks, readinessLogs, gradeScale } = useClimbingStore();
+  const { athlete, activeGoal, benchmarks, readinessLogs, gradeScale } = useClimbingStore();
   const formId = useId();
 
+  const activeDiscipline: Discipline =
+    activeGoal.discipline ?? athlete.primaryDiscipline ?? 'combined';
+  const disciplineLabel = getDisciplineLabel(activeDiscipline);
+  const isYouth = athlete.age < 19;
+  const isMasters = athlete.age >= 35;
+  const divisionLabel = isYouth
+    ? `Youth Division (${athlete.age}y)`
+    : isMasters
+      ? `Masters Division (${athlete.age}y)`
+      : `Senior / Open (${athlete.age}y)`;
+
+  const safeWeightKg = Number.isFinite(athlete.weightKg) && athlete.weightKg > 0 ? athlete.weightKg : 60;
   const latestBenchmark = benchmarks[benchmarks.length - 1];
   const latestReadiness = readinessLogs[readinessLogs.length - 1];
 
   const cfPctBw = latestBenchmark
-    ? Number(((latestBenchmark.criticalForceKg / athlete.weightKg) * 100).toFixed(1))
+    ? Number(((latestBenchmark.criticalForceKg / safeWeightKg) * 100).toFixed(1))
     : 52;
   const rfd200PctBw = latestBenchmark
-    ? Number(((latestBenchmark.rfd200msKgPerSec / athlete.weightKg) * 100).toFixed(1))
+    ? Number(((latestBenchmark.rfd200msKgPerSec / safeWeightKg) * 100).toFixed(1))
     : 500;
   const readinessScore = latestReadiness?.score ?? 80;
 
+  // --- Optional secondary simulator toggle for single-discipline athletes ---
+  const [showOptionalSecondary, setShowOptionalSecondary] = useState<boolean>(false);
+  useEffect(() => {
+    setShowOptionalSecondary(false);
+  }, [activeDiscipline]);
+
   // --- Boulder Round Simulator State ---
-  const [compLevel, setCompLevel] =
-    useState<CompetitionSimInput['competitionLevel']>('national');
+  const [compLevel, setCompLevel] = useState<CompetitionSimInput['competitionLevel']>(
+    activeGoal.competitionLevel ?? 'national'
+  );
   const [boulderFormatSec, setBoulderFormatSec] = useState<240 | 300>(240);
   const [boulderGrades, setBoulderGrades] = useState<number[]>([21, 22, 23, 24]);
 
@@ -180,7 +284,7 @@ export function CompetitionPrepView() {
   const simResult = useMemo(
     () =>
       simulateIfscCompetition({
-        discipline: 'combined',
+        discipline: activeDiscipline,
         boulderIrcra: athlete.currentBoulderIrcra,
         leadIrcra: athlete.currentLeadIrcra,
         flashBoulderIrcra: athlete.flashBoulderIrcra,
@@ -194,6 +298,7 @@ export function CompetitionPrepView() {
         leadRouteCruxIrcra: leadCruxIrcra,
       }),
     [
+      activeDiscipline,
       athlete.currentBoulderIrcra,
       athlete.currentLeadIrcra,
       athlete.flashBoulderIrcra,
@@ -206,6 +311,26 @@ export function CompetitionPrepView() {
       leadMoves,
       leadCruxIrcra,
     ]
+  );
+
+  const boulderInsights = useMemo(
+    () => simResult.keyInsights.filter((ins) => !/lead\b/i.test(ins)),
+    [simResult.keyInsights]
+  );
+  const leadInsights = useMemo(
+    () => simResult.keyInsights.filter((ins) => !/boulder\b/i.test(ins)),
+    [simResult.keyInsights]
+  );
+
+  const checklistItems = useMemo(
+    () =>
+      buildCompetitionChecklist({
+        discipline: activeDiscipline,
+        isYouth,
+        isMasters,
+        sex: athlete.sex,
+      }),
+    [activeDiscipline, isYouth, isMasters, athlete.sex]
   );
 
   const leadBudget = useMemo(
@@ -235,20 +360,53 @@ export function CompetitionPrepView() {
     setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const completedChecklistCount = COMP_CHECKLIST.filter((c) => checkedIds[c.id]).length;
+  const completedChecklistCount = checklistItems.filter((c) => checkedIds[c.id]).length;
+
+  const showBoulderSim = activeDiscipline !== 'lead' || showOptionalSecondary;
+  const showLeadSim = activeDiscipline !== 'boulder' || showOptionalSecondary;
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
+                activeDiscipline === 'boulder'
+                  ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)]'
+                  : activeDiscipline === 'lead'
+                    ? 'border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+              }`}
+            >
+              {disciplineLabel}
+            </span>
+            <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+              {divisionLabel}
+            </span>
+          </div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--text-primary)]">
             IFSC Competition Prep &amp; Round Simulator
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Model 4/5-min <TermTooltip termId="ifsc_boulder">Boulder</TermTooltip> rotations,{' '}
-            <TermTooltip termId="ifsc_lead">6-min Lead</TermTooltip> pacing budgets, and
-            competition-day peaking execution.
+            {activeDiscipline === 'boulder' ? (
+              <>
+                Model 4/5-min <TermTooltip termId="ifsc_boulder">Boulder</TermTooltip> rotations,
+                flash efficiency, and competition-day peaking execution for {athlete.name}.
+              </>
+            ) : activeDiscipline === 'lead' ? (
+              <>
+                Model <TermTooltip termId="ifsc_lead">6-min Lead</TermTooltip> pacing budgets, crux
+                pass odds, and competition-day peaking execution for {athlete.name}.
+              </>
+            ) : (
+              <>
+                Model 4/5-min <TermTooltip termId="ifsc_boulder">Boulder</TermTooltip> rotations,{' '}
+                <TermTooltip termId="ifsc_lead">6-min Lead</TermTooltip> pacing budgets, and
+                competition-day peaking execution for {athlete.name}.
+              </>
+            )}
           </p>
         </div>
 
@@ -271,63 +429,117 @@ export function CompetitionPrepView() {
         </div>
       </div>
 
-      {/* Combined Projection KPI Strip */}
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="telemetry-card p-4">
-          <div className="text-xs text-[var(--text-muted)]">
-            <TermTooltip termId="ifsc_boulder">IFSC Boulder</TermTooltip> Expected
+      {/* Discipline-Aware Projection KPI Strip */}
+      <section
+        className={`grid gap-3 ${
+          activeDiscipline === 'combined'
+            ? 'grid-cols-2 lg:grid-cols-4'
+            : 'grid-cols-1 sm:grid-cols-3'
+        }`}
+      >
+        {activeDiscipline !== 'lead' && (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">
+              <TermTooltip termId="ifsc_boulder">IFSC Boulder</TermTooltip> Expected
+            </div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-boulder)]">
+              {simResult.boulderExpectedScore} / 100
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              <TermTooltip termId="ifsc_boulder">Top</TermTooltip>{' '}
+              {simResult.boulderTopProbabilityPct}% •{' '}
+              <TermTooltip termId="ifsc_boulder">Zone</TermTooltip>{' '}
+              {simResult.boulderZoneProbabilityPct}%
+            </div>
           </div>
-          <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-boulder)]">
-            {simResult.boulderExpectedScore} / 100
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-            <TermTooltip termId="ifsc_boulder">Top</TermTooltip>{' '}
-            {simResult.boulderTopProbabilityPct}% •{' '}
-            <TermTooltip termId="ifsc_boulder">Zone</TermTooltip>{' '}
-            {simResult.boulderZoneProbabilityPct}%
-          </div>
-        </div>
+        )}
 
-        <div className="telemetry-card p-4">
-          <div className="text-xs text-[var(--text-muted)]">
-            <TermTooltip termId="ifsc_lead">IFSC Lead</TermTooltip> Expected
+        {activeDiscipline !== 'boulder' && (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">
+              <TermTooltip termId="ifsc_lead">IFSC Lead</TermTooltip> Expected
+            </div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-lead)]">
+              {simResult.leadExpectedScore} / 100
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              <TermTooltip termId="crux">Crux</TermTooltip> Pass{' '}
+              {simResult.leadCruxPassProbabilityPct}%
+            </div>
           </div>
-          <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-lead)]">
-            {simResult.leadExpectedScore} / 100
-          </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-            <TermTooltip termId="crux">Crux</TermTooltip> Pass {simResult.leadCruxPassProbabilityPct}
-            %
-          </div>
-        </div>
+        )}
 
-        <div className="telemetry-card p-4">
-          <div className="text-xs text-[var(--text-muted)]">Combined Projected</div>
-          <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-optimal)]">
-            {simResult.combinedExpectedScore} / 200
+        {activeDiscipline === 'combined' ? (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">Combined Projected</div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-optimal)]">
+              {simResult.combinedExpectedScore} / 200
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              Est. Rank Percentile: {simResult.projectedRankPercentile}th
+            </div>
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-            Est. Rank Percentile: {simResult.projectedRankPercentile}th
+        ) : (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">Projected Field Standing</div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--accent-optimal)]">
+              {simResult.projectedRankPercentile}th pct
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              {compLevel.charAt(0).toUpperCase() + compLevel.slice(1)} {disciplineLabel} field
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="telemetry-card p-4">
-          <div className="text-xs text-[var(--text-muted)]">Boulder Efficiency</div>
-          <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--text-primary)]">
-            {simResult.boulderExpectedAttemptsPerTop} att/top
+        {activeDiscipline !== 'lead' ? (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">Boulder Efficiency</div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--text-primary)]">
+              {simResult.boulderExpectedAttemptsPerTop} att/top
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>{' '}
+              {ircraToGradeLabel(
+                athlete.flashBoulderIrcra,
+                gradeScale === 'french' || gradeScale === 'yds' ? 'font' : gradeScale
+              )}{' '}
+              vs <TermTooltip termId="flash_onsight_rp">RP</TermTooltip>{' '}
+              {ircraToGradeLabel(
+                athlete.currentBoulderIrcra,
+                gradeScale === 'french' || gradeScale === 'yds' ? 'font' : gradeScale
+              )}
+            </div>
           </div>
-          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-            <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>{' '}
-            {ircraToGradeLabel(athlete.flashBoulderIrcra, gradeScale === 'french' || gradeScale === 'yds' ? 'font' : gradeScale)}{' '}
-            vs <TermTooltip termId="flash_onsight_rp">RP</TermTooltip>{' '}
-            {ircraToGradeLabel(athlete.currentBoulderIrcra, gradeScale === 'french' || gradeScale === 'yds' ? 'font' : gradeScale)}
+        ) : (
+          <div className="telemetry-card p-4">
+            <div className="text-xs text-[var(--text-muted)]">Lead Onsight Margin</div>
+            <div className="mt-1 font-mono-telemetry text-2xl font-bold text-[var(--text-primary)]">
+              {simResult.leadExpectedHighpointPct}% route
+            </div>
+            <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+              <TermTooltip termId="flash_onsight_rp">Onsight</TermTooltip>{' '}
+              {ircraToGradeLabel(
+                athlete.onsightLeadIrcra,
+                gradeScale === 'yds' || gradeScale === 'french' ? gradeScale : 'french'
+              )}{' '}
+              vs <TermTooltip termId="flash_onsight_rp">RP</TermTooltip>{' '}
+              {ircraToGradeLabel(
+                athlete.currentLeadIrcra,
+                gradeScale === 'yds' || gradeScale === 'french' ? gradeScale : 'french'
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {/* Main Simulators Grid */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+      <div
+        className={`grid grid-cols-1 gap-6 ${
+          showBoulderSim && showLeadSim ? 'xl:grid-cols-2' : ''
+        }`}
+      >
         {/* 1. IFSC Boulder Round Simulator */}
+        {showBoulderSim && (
         <section className="telemetry-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -335,6 +547,11 @@ export function CompetitionPrepView() {
               <div>
                 <h3 className="font-display text-base font-semibold">
                   IFSC Indoor Boulder Round Simulator
+                  {activeDiscipline === 'lead' && (
+                    <span className="ml-2 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                      Optional
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   4-problem rotation • 25 pts/Top, 10 pts/Zone, -0.1 pt/attempt.
@@ -445,22 +662,26 @@ export function CompetitionPrepView() {
 
           {/* Strategic Insights */}
           <div className="space-y-1.5">
-            {simResult.keyInsights.map((insight, i) => (
-              <div
-                key={i}
-                className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
-              >
-                <TrendingUp
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-boulder)]"
-                  aria-hidden="true"
-                />
-                <span>{insight}</span>
-              </div>
-            ))}
+            {(activeDiscipline === 'combined' ? simResult.keyInsights : boulderInsights).map(
+              (insight, i) => (
+                <div
+                  key={i}
+                  className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+                >
+                  <TrendingUp
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-boulder)]"
+                    aria-hidden="true"
+                  />
+                  <span>{insight}</span>
+                </div>
+              )
+            )}
           </div>
         </section>
+        )}
 
         {/* 2. IFSC Lead 6-Min Route-Reading & Pacing Budgeter */}
+        {showLeadSim && (
         <section className="telemetry-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -469,6 +690,11 @@ export function CompetitionPrepView() {
                 <h3 className="font-display text-base font-semibold">
                   <TermTooltip termId="ifsc_lead">IFSC Lead</TermTooltip> 6-Min Route-Reading &amp;
                   Pacing Budgeter
+                  {activeDiscipline === 'boulder' && (
+                    <span className="ml-2 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                      Optional
+                    </span>
+                  )}
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
                   360s climbing clock • Clip/rest allocation &amp;{' '}
@@ -667,8 +893,50 @@ export function CompetitionPrepView() {
               <span>Rests: {leadBudget.restTimeSec}s</span>
             </div>
           </div>
+
+          {activeDiscipline === 'lead' && leadInsights.length > 0 && (
+            <div className="space-y-1.5">
+              {leadInsights.map((insight, i) => (
+                <div
+                  key={i}
+                  className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+                >
+                  <TrendingUp
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-lead)]"
+                    aria-hidden="true"
+                  />
+                  <span>{insight}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
+        )}
       </div>
+
+      {/* Optional Secondary Round Toggle for Single-Discipline Athletes */}
+      {activeDiscipline !== 'combined' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-4 py-3 text-xs">
+          <span className="text-[var(--text-secondary)]">
+            {activeDiscipline === 'boulder'
+              ? 'Lead 6-Min Pacing Budgeter is hidden because your active plan is Boulder Only.'
+              : 'IFSC Boulder Round Simulator is hidden because your active plan is Lead Only.'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowOptionalSecondary((prev) => !prev)}
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+          >
+            {showOptionalSecondary
+              ? activeDiscipline === 'boulder'
+                ? 'Hide Optional Lead Simulator'
+                : 'Hide Optional Boulder Simulator'
+              : activeDiscipline === 'boulder'
+                ? 'Show Optional Lead Simulator'
+                : 'Show Optional Boulder Simulator'}
+          </button>
+        </div>
+      )}
 
       {/* 3. Competition-Day Warm-Up & Peaking Checklist */}
       <section className="telemetry-card p-5">
@@ -678,17 +946,17 @@ export function CompetitionPrepView() {
               Competition-Day Warm-Up &amp; Peaking Checklist
             </h3>
             <p className="text-xs text-[var(--text-secondary)]">
-              Evidence-based pre-round protocol ({completedChecklistCount}/{COMP_CHECKLIST.length}{' '}
-              completed).
+              Evidence-based {disciplineLabel.toLowerCase()} pre-round protocol for {divisionLabel}{' '}
+              ({completedChecklistCount}/{checklistItems.length} completed).
             </p>
           </div>
           <span className="rounded-md border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] px-2.5 py-1 text-xs font-mono-telemetry text-[var(--accent-optimal)]">
-            {Math.round((completedChecklistCount / COMP_CHECKLIST.length) * 100)}% Ready
+            {Math.round((completedChecklistCount / checklistItems.length) * 100)}% Ready
           </span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {COMP_CHECKLIST.map((item) => {
+          {checklistItems.map((item) => {
             const done = Boolean(checkedIds[item.id]);
             return (
               <div

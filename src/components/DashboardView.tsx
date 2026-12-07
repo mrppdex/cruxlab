@@ -8,6 +8,7 @@ import {
   Flame,
   Gauge,
   HeartPulse,
+  MessageSquare,
   ShieldAlert,
   Sparkles,
   Target,
@@ -33,6 +34,7 @@ import type {
   ClimbingStoreState,
   CrossAppContextSummary,
   DailyReadiness,
+  Discipline,
   PlannedSession,
 } from '../types/climbing';
 import { CitationBadge } from './CitationBadge';
@@ -96,6 +98,12 @@ function getAcwrStatus(acwr: number): {
   };
 }
 
+function getDisciplineLabel(discipline: Discipline): string {
+  if (discipline === 'boulder') return 'Boulder Only';
+  if (discipline === 'lead') return 'Lead Only';
+  return 'Boulder + Lead';
+}
+
 function getZoneStyles(zone: ReadinessZone): {
   badge: string;
   border: string;
@@ -150,6 +158,12 @@ export function DashboardView({
 
   const latestBenchmark = benchmarks[benchmarks.length - 1];
   const latestReadiness = readinessLogs[readinessLogs.length - 1];
+  const hasSessionLogs = sessionLogs.length > 0;
+  const hasReadinessLogs = readinessLogs.length > 0;
+
+  const activeDiscipline: Discipline =
+    activeGoal.discipline ?? athlete.primaryDiscipline ?? 'combined';
+  const disciplineLabel = getDisciplineLabel(activeDiscipline);
 
   const loadSeries = useMemo(() => computeEwmaAcwrSeries(sessionLogs), [sessionLogs]);
   const latestLoad = loadSeries[loadSeries.length - 1];
@@ -165,20 +179,21 @@ export function DashboardView({
   );
 
   const banisterSeries = useMemo(() => {
+    if (loadSeries.length === 0) return [];
     const dailyLoads = loadSeries.map((pt) => pt.srpe);
-    const startDate = loadSeries[0]?.date ?? new Date().toISOString().slice(0, 10);
+    const startDate = loadSeries[0].date;
     return computeBanisterForecast({
-      dailyLoads: dailyLoads.length > 0 ? dailyLoads : [300, 320, 280, 0, 350, 310, 0],
+      dailyLoads,
       startDate,
     });
   }, [loadSeries]);
   const latestBanister = banisterSeries[banisterSeries.length - 1];
 
   const targetIrcra = useMemo(() => {
-    if (activeGoal.discipline === 'lead') {
+    if (activeDiscipline === 'lead') {
       return activeGoal.targetLeadIrcra ?? athlete.currentLeadIrcra + 2;
     }
-    if (activeGoal.discipline === 'boulder') {
+    if (activeDiscipline === 'boulder') {
       return activeGoal.targetBoulderIrcra ?? athlete.currentBoulderIrcra + 2;
     }
     return Math.round(
@@ -186,22 +201,24 @@ export function DashboardView({
         (activeGoal.targetLeadIrcra ?? athlete.currentLeadIrcra + 2)) /
         2,
     );
-  }, [activeGoal, athlete]);
+  }, [activeDiscipline, activeGoal, athlete]);
 
   const pillarScores = useMemo(() => {
     if (!latestBenchmark) return [];
-    return computePillarScores(athlete, latestBenchmark, targetIrcra);
-  }, [athlete, latestBenchmark, targetIrcra]);
+    return computePillarScores(athlete, latestBenchmark, targetIrcra, activeDiscipline);
+  }, [athlete, latestBenchmark, targetIrcra, activeDiscipline]);
 
   const gapAnalysis = useMemo(() => {
     if (!latestBenchmark) return null;
-    return computeGapAnalysis(athlete, latestBenchmark, targetIrcra);
-  }, [athlete, latestBenchmark, targetIrcra]);
+    return computeGapAnalysis(athlete, latestBenchmark, targetIrcra, activeDiscipline);
+  }, [athlete, latestBenchmark, targetIrcra, activeDiscipline]);
 
   const radarData = useMemo(() => {
     return pillarScores.map((p) => {
       const pctOfNorm =
-        p.targetNormValue > 0 ? Math.round((p.athleteValue / p.targetNormValue) * 100) : 100;
+        p.targetNormValue > 0 && Number.isFinite(p.athleteValue)
+          ? Math.round((p.athleteValue / p.targetNormValue) * 100)
+          : 100;
       return {
         ...p,
         athletePct: Math.min(140, Math.max(20, pctOfNorm)),
@@ -264,15 +281,21 @@ export function DashboardView({
       : baseZone;
   const zoneStyles = getZoneStyles(activeZone);
 
-  const totalAcwr = latestLoad?.totalAcwr ?? 1.0;
-  const fingerAcwr = latestLoad?.fingerAcwr ?? 1.0;
-  const totalAcwrMeta = getAcwrStatus(totalAcwr);
-  const fingerAcwrMeta = getAcwrStatus(fingerAcwr);
+  const totalAcwr = latestLoad?.totalAcwr ?? null;
+  const fingerAcwr = latestLoad?.fingerAcwr ?? null;
+  const totalAcwrMeta = totalAcwr !== null ? getAcwrStatus(totalAcwr) : null;
+  const fingerAcwrMeta = fingerAcwr !== null ? getAcwrStatus(fingerAcwr) : null;
 
   const daysToTarget = useMemo(() => {
-    const diff = new Date(activeGoal.targetDate).getTime() - Date.now();
+    const targetTs = new Date(activeGoal.targetDate).getTime();
+    if (!Number.isFinite(targetTs)) return 0;
+    const diff = targetTs - Date.now();
     return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
   }, [activeGoal.targetDate]);
+
+  const handleOpenCoach = () => {
+    window.location.hash = '#coach';
+  };
 
   const handleSaveReadiness = () => {
     logReadiness({
@@ -305,54 +328,95 @@ export function DashboardView({
                 }`}
               >
                 <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                {safety.phvStatus.replace('_', '-')} ({safety.maturityOffsetYears >= 0 ? '+' : ''}
-                {safety.maturityOffsetYears.toFixed(1)}y{' '}
-                <TermTooltip termId="phv">PHV</TermTooltip>)
+                {safety.isYouth ? (
+                  <>
+                    {safety.phvStatus.replace('_', '-')} ({safety.maturityOffsetYears >= 0 ? '+' : ''}
+                    {safety.maturityOffsetYears.toFixed(1)}y{' '}
+                    <TermTooltip termId="phv">PHV</TermTooltip>)
+                  </>
+                ) : safety.isMasters ? (
+                  <>Masters ({athlete.age}y) · Tendon Longevity</>
+                ) : (
+                  <>Adult ({athlete.age}y) · Load Guardrails</>
+                )}
               </span>
               {safety.redsGuardrailActive && (
                 <span className="inline-flex items-center rounded-full border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-optimal)]">
                   IOC 2023 <TermTooltip termId="reds" className="mx-1">REDs</TermTooltip> Guardrail Active
                 </span>
               )}
+              <button
+                type="button"
+                onClick={handleOpenCoach}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-lead)] transition hover:opacity-90 cursor-pointer"
+              >
+                <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                <span>Ask AI Coach</span>
+              </button>
             </div>
 
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
               {athlete.name}
             </h1>
-            <p className="text-sm text-[var(--text-secondary)]">
-              {athlete.age} yrs · {athlete.sex === 'female' ? 'Female' : 'Male'} ·{' '}
-              {athlete.yearsClimbing} yrs climbing · {athlete.trainingHoursPerWeek} hrs/wk ·{' '}
-              {(athlete.preferredTrainingDays?.length ?? 6)} days/wk
-            </p>
+            <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--text-secondary)]">
+              <span
+                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
+                  activeDiscipline === 'boulder'
+                    ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)]'
+                    : activeDiscipline === 'lead'
+                      ? 'border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                }`}
+              >
+                {disciplineLabel}
+              </span>
+              <span>
+                {athlete.age} yrs · {athlete.sex === 'female' ? 'Female' : 'Male'} ·{' '}
+                {athlete.yearsClimbing} yrs climbing · {athlete.trainingHoursPerWeek} hrs/wk ·{' '}
+                {(athlete.preferredTrainingDays?.length ?? 6)} days/wk
+              </span>
+            </div>
           </div>
 
           {/* Current vs Target Goal Telemetry */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-              <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                Current Boulder
+          <div
+            className={`grid gap-3 ${
+              activeDiscipline === 'combined' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'
+            }`}
+          >
+            {activeDiscipline !== 'lead' && (
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Current Boulder
+                </div>
+                <div className="mt-1 font-mono-telemetry text-xl font-bold text-[var(--accent-boulder)]">
+                  {ircraToGradeLabel(athlete.currentBoulderIrcra, gradeScale)}
+                </div>
+                <div className="text-[11px] font-mono-telemetry text-[var(--text-muted)]">
+                  <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>: {ircraToGradeLabel(athlete.flashBoulderIrcra, gradeScale)}
+                </div>
               </div>
-              <div className="mt-1 font-mono-telemetry text-xl font-bold text-[var(--accent-boulder)]">
-                {ircraToGradeLabel(athlete.currentBoulderIrcra, gradeScale)}
-              </div>
-              <div className="text-[11px] font-mono-telemetry text-[var(--text-muted)]">
-                <TermTooltip termId="flash_onsight_rp">Flash</TermTooltip>: {ircraToGradeLabel(athlete.flashBoulderIrcra, gradeScale)}
-              </div>
-            </div>
+            )}
 
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-              <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-                Current Lead
+            {activeDiscipline !== 'boulder' && (
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Current Lead
+                </div>
+                <div className="mt-1 font-mono-telemetry text-xl font-bold text-[var(--accent-lead)]">
+                  {ircraToGradeLabel(athlete.currentLeadIrcra, gradeScale)}
+                </div>
+                <div className="text-[11px] font-mono-telemetry text-[var(--text-muted)]">
+                  <TermTooltip termId="flash_onsight_rp">Onsight</TermTooltip>: {ircraToGradeLabel(athlete.onsightLeadIrcra, gradeScale)}
+                </div>
               </div>
-              <div className="mt-1 font-mono-telemetry text-xl font-bold text-[var(--accent-lead)]">
-                {ircraToGradeLabel(athlete.currentLeadIrcra, gradeScale)}
-              </div>
-              <div className="text-[11px] font-mono-telemetry text-[var(--text-muted)]">
-                <TermTooltip termId="flash_onsight_rp">Onsight</TermTooltip>: {ircraToGradeLabel(athlete.onsightLeadIrcra, gradeScale)}
-              </div>
-            </div>
+            )}
 
-            <div className="col-span-2 sm:col-span-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+            <div
+              className={`${
+                activeDiscipline === 'combined' ? 'col-span-2 sm:col-span-1' : ''
+              } rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3`}
+            >
               <div className="flex items-center justify-between gap-1 text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                 <span>Active Goal</span>
                 <Target className="h-3.5 w-3.5 text-[var(--accent-optimal)]" aria-hidden="true" />
@@ -393,44 +457,75 @@ export function DashboardView({
             <CitationBadge studyId="williams_2017" compact />
           </div>
 
-          <div className="flex items-baseline justify-between">
-            <span className={`font-mono-telemetry text-3xl font-bold ${totalAcwrMeta.colorClass}`}>
-              {totalAcwr.toFixed(2)}
-            </span>
-            <span className={`text-xs font-semibold ${totalAcwrMeta.colorClass}`}>
-              {totalAcwrMeta.label}
-            </span>
-          </div>
+          {hasSessionLogs && totalAcwr !== null && totalAcwrMeta ? (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className={`font-mono-telemetry text-3xl font-bold ${totalAcwrMeta.colorClass}`}>
+                  {totalAcwr.toFixed(2)}
+                </span>
+                <span className={`text-xs font-semibold ${totalAcwrMeta.colorClass}`}>
+                  {totalAcwrMeta.label}
+                </span>
+              </div>
 
-          {/* Gauge bar 0.0 - 2.0 */}
-          <div className="space-y-1.5">
-            <div className="relative h-2.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
-              {/* Sweet spot highlight 0.8 - 1.3 => 40% to 65% */}
-              <div
-                className="absolute inset-y-0 bg-[var(--accent-optimal-soft)] border-x border-[var(--accent-optimal-border)]"
-                style={{ left: '40%', width: '25%' }}
-                title="Sweet spot: 0.8 - 1.3"
-              />
-              <div
-                className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.min(100, Math.max(4, (totalAcwr / 2.0) * 100))}%`,
-                  backgroundColor: totalAcwrMeta.barColor,
-                }}
-              />
-            </div>
-            <div className="flex justify-between text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-              <span>0.0</span>
-              <span>0.8–1.3 Sweet Spot</span>
-              <span>1.5+</span>
-              <span>2.0</span>
-            </div>
-          </div>
+              {/* Gauge bar 0.0 - 2.0 */}
+              <div className="space-y-1.5">
+                <div className="relative h-2.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                  {/* Sweet spot highlight 0.8 - 1.3 => 40% to 65% */}
+                  <div
+                    className="absolute inset-y-0 bg-[var(--accent-optimal-soft)] border-x border-[var(--accent-optimal-border)]"
+                    style={{ left: '40%', width: '25%' }}
+                    title="Sweet spot: 0.8 - 1.3"
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, (totalAcwr / 2.0) * 100))}%`,
+                      backgroundColor: totalAcwrMeta.barColor,
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+                  <span>0.0</span>
+                  <span>0.8–1.3 Sweet Spot</span>
+                  <span>1.5+</span>
+                  <span>2.0</span>
+                </div>
+              </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-            <span><TermTooltip termId="acute_chronic">Acute (7d)</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.totalAcute ?? 0)}</strong></span>
-            <span><TermTooltip termId="acute_chronic">Chronic (28d)</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.totalChronic ?? 0)}</strong></span>
-          </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
+                <span><TermTooltip termId="acute_chronic">Acute (7d)</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.totalAcute ?? 0)}</strong></span>
+                <span><TermTooltip termId="acute_chronic">Chronic (28d)</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.totalChronic ?? 0)}</strong></span>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-baseline justify-between">
+                <span className="font-mono-telemetry text-3xl font-bold text-[var(--text-muted)]">—</span>
+                <span className="text-xs font-semibold text-[var(--text-muted)]">Awaiting first session</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                No sessions logged yet — complete your first planned session or log one with AI Coach to track total EWMA load.
+              </p>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={handleOpenCoach}
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--accent-lead)] hover:underline cursor-pointer"
+                >
+                  <span>Log with AI Coach</span>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('analytics')}
+                  className="text-[var(--text-secondary)] hover:underline cursor-pointer"
+                >
+                  Quick Logger
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Finger Load EWMA ACWR */}
@@ -445,41 +540,59 @@ export function DashboardView({
             <CitationBadge studyId="foster_2001" compact />
           </div>
 
-          <div className="flex items-baseline justify-between">
-            <span className={`font-mono-telemetry text-3xl font-bold ${fingerAcwrMeta.colorClass}`}>
-              {fingerAcwr.toFixed(2)}
-            </span>
-            <span className={`text-xs font-semibold ${fingerAcwrMeta.colorClass}`}>
-              {fingerAcwrMeta.label}
-            </span>
-          </div>
+          {hasSessionLogs && fingerAcwr !== null && fingerAcwrMeta ? (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className={`font-mono-telemetry text-3xl font-bold ${fingerAcwrMeta.colorClass}`}>
+                  {fingerAcwr.toFixed(2)}
+                </span>
+                <span className={`text-xs font-semibold ${fingerAcwrMeta.colorClass}`}>
+                  {fingerAcwrMeta.label}
+                </span>
+              </div>
 
-          <div className="space-y-1.5">
-            <div className="relative h-2.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
-              <div
-                className="absolute inset-y-0 bg-[var(--accent-optimal-soft)] border-x border-[var(--accent-optimal-border)]"
-                style={{ left: '40%', width: '25%' }}
-              />
-              <div
-                className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                style={{
-                  width: `${Math.min(100, Math.max(4, (fingerAcwr / 2.0) * 100))}%`,
-                  backgroundColor: fingerAcwrMeta.barColor,
-                }}
-              />
-            </div>
-            <div className="flex justify-between text-[10px] font-mono-telemetry text-[var(--text-muted)]">
-              <span>0.0</span>
-              <span>0.8–1.3 Sweet Spot</span>
-              <span>1.5+</span>
-              <span>2.0</span>
-            </div>
-          </div>
+              <div className="space-y-1.5">
+                <div className="relative h-2.5 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                  <div
+                    className="absolute inset-y-0 bg-[var(--accent-optimal-soft)] border-x border-[var(--accent-optimal-border)]"
+                    style={{ left: '40%', width: '25%' }}
+                  />
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
+                    style={{
+                      width: `${Math.min(100, Math.max(4, (fingerAcwr / 2.0) * 100))}%`,
+                      backgroundColor: fingerAcwrMeta.barColor,
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] font-mono-telemetry text-[var(--text-muted)]">
+                  <span>0.0</span>
+                  <span>0.8–1.3 Sweet Spot</span>
+                  <span>1.5+</span>
+                  <span>2.0</span>
+                </div>
+              </div>
 
-          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-            <span><TermTooltip termId="acute_chronic">Finger Acute</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.fingerAcute ?? 0)}</strong></span>
-            <span><TermTooltip termId="acute_chronic">Chronic</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.fingerChronic ?? 0)}</strong></span>
-          </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
+                <span><TermTooltip termId="acute_chronic">Finger Acute</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.fingerAcute ?? 0)}</strong></span>
+                <span><TermTooltip termId="acute_chronic">Chronic</TermTooltip>: <strong className="font-mono-telemetry text-[var(--text-primary)]">{Math.round(latestLoad?.fingerChronic ?? 0)}</strong></span>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-baseline justify-between">
+                <span className="font-mono-telemetry text-3xl font-bold text-[var(--text-muted)]">—</span>
+                <span className="text-xs font-semibold text-[var(--text-muted)]">No finger load yet</span>
+              </div>
+              <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                Finger Load Index tracks crimp &amp; edge-depth stress separately from total session fatigue once you log your first climb.
+              </p>
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-muted)]">
+                <span>Acute: —</span>
+                <span>Chronic: —</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Banister Readiness & Performance */}
@@ -496,11 +609,17 @@ export function DashboardView({
 
           <div className="flex items-baseline justify-between">
             <span className="font-mono-telemetry text-3xl font-bold text-[var(--text-primary)]">
-              {latestReadiness?.score ?? previewReadiness.score}
-              <span className="text-sm font-normal text-[var(--text-muted)]">/100</span>
+              {hasReadinessLogs && latestReadiness ? (
+                <>
+                  {latestReadiness.score}
+                  <span className="text-sm font-normal text-[var(--text-muted)]">/100</span>
+                </>
+              ) : (
+                <span className="text-[var(--text-muted)]">—</span>
+              )}
             </span>
             <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase ${zoneStyles.badge}`}>
-              {activeZone} zone
+              {hasReadinessLogs ? `${activeZone} zone` : 'Pending check-in'}
             </span>
           </div>
 
@@ -532,7 +651,11 @@ export function DashboardView({
           </div>
 
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-            <span>Last check-in: {latestReadiness?.date ?? 'Today'}</span>
+            <span>
+              {hasReadinessLogs && latestReadiness
+                ? `Last check-in: ${latestReadiness.date}`
+                : 'Log daily readiness below to personalize today'}
+            </span>
             <button
               type="button"
               onClick={() => onNavigate('analytics')}
@@ -852,7 +975,9 @@ export function DashboardView({
                 <TermTooltip termId="six_pillars" showIcon>6-Pillar Profile</TermTooltip> vs. Target Norm ({ircraToGradeLabel(targetIrcra, gradeScale)})
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Normalized to 100% of empirical female/youth normative benchmark at target{' '}
+                Normalized to 100% of empirical {athlete.sex}{' '}
+                {safety.isYouth ? 'youth' : safety.isMasters ? 'masters' : 'adult'}{' '}
+                {activeDiscipline === 'combined' ? 'combined' : activeDiscipline} benchmark at target{' '}
                 <TermTooltip termId="ircra">IRCRA</TermTooltip> {targetIrcra}
               </p>
             </div>
@@ -910,8 +1035,21 @@ export function DashboardView({
               </ResponsiveContainer>
             </div>
           ) : (
-            <div className="py-12 text-center text-sm text-[var(--text-muted)]">
-              Log a benchmark test in Profile &amp; Safety to compute 6-pillar norms.
+            <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-5 py-10 text-center space-y-3">
+              <p className="text-sm font-semibold text-[var(--text-primary)]">
+                Add a benchmark in Profile &amp; Safety to unlock pillar radar
+              </p>
+              <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+                Log your 7s max hang, pull-up strength, and mobility scores to compare your 6 climbing pillars against {disciplineLabel.toLowerCase()} target-grade norms.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-lead)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                <span>Add Benchmark in Profile &amp; Safety</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
           )}
         </div>
@@ -924,7 +1062,7 @@ export function DashboardView({
                 <TermTooltip termId="roi_limiter" showIcon>Priority Limiters &amp; ROI</TermTooltip>
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Multivariate regression sensitivity vs. current grade
+                Multivariate regression sensitivity vs. current {activeDiscipline === 'combined' ? 'grades' : `${activeDiscipline} grade`}
               </p>
             </div>
             <CitationBadge studyId="balas_2012" compact />
@@ -932,23 +1070,31 @@ export function DashboardView({
 
           {gapAnalysis ? (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-                  <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                    Model Predicted Boulder
+              <div
+                className={`grid gap-2.5 ${
+                  activeDiscipline === 'combined' ? 'grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {activeDiscipline !== 'lead' && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Model Predicted Boulder
+                    </div>
+                    <div className="font-mono-telemetry text-lg font-bold text-[var(--accent-boulder)]">
+                      {ircraToGradeLabel(gapAnalysis.predictedBoulderIrcra, gradeScale)}
+                    </div>
                   </div>
-                  <div className="font-mono-telemetry text-lg font-bold text-[var(--accent-boulder)]">
-                    {ircraToGradeLabel(gapAnalysis.predictedBoulderIrcra, gradeScale)}
+                )}
+                {activeDiscipline !== 'boulder' && (
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Model Predicted Lead
+                    </div>
+                    <div className="font-mono-telemetry text-lg font-bold text-[var(--accent-lead)]">
+                      {ircraToGradeLabel(gapAnalysis.predictedLeadIrcra, gradeScale)}
+                    </div>
                   </div>
-                </div>
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-                  <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                    Model Predicted Lead
-                  </div>
-                  <div className="font-mono-telemetry text-lg font-bold text-[var(--accent-lead)]">
-                    {ircraToGradeLabel(gapAnalysis.predictedLeadIrcra, gradeScale)}
-                  </div>
-                </div>
+                )}
               </div>
 
               <div className="space-y-2.5">
@@ -973,7 +1119,30 @@ export function DashboardView({
               </div>
             </div>
           ) : (
-            <p className="text-sm text-[var(--text-muted)]">No benchmark data available.</p>
+            <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-4 py-8 text-center space-y-2.5">
+              <p className="text-sm font-semibold text-[var(--text-primary)]">
+                No benchmark recorded yet
+              </p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Record a baseline test in Profile &amp; Safety or ask AI Coach to estimate starting numbers to rank your highest-ROI limiters.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('profile')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                >
+                  <span>Profile &amp; Safety</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenCoach}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-lead)] hover:opacity-90 cursor-pointer"
+                >
+                  <span>Ask AI Coach</span>
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </section>

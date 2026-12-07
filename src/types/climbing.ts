@@ -28,6 +28,7 @@ export interface AthleteProfile {
   yearsClimbing: number;
   trainingHoursPerWeek: number;
   preferredTrainingDays: number[]; // sorted unique weekday indices 0=Mon..6=Sun, length 2-6
+  primaryDiscipline?: Discipline; // defaults to 'combined' when undefined
   currentBoulderIrcra: number;
   currentLeadIrcra: number;
   flashBoulderIrcra: number;
@@ -148,6 +149,9 @@ export interface SafetyRule {
 }
 
 export interface SafetyAssessment {
+  ageGroup: 'youth' | 'adult' | 'masters';
+  isYouth: boolean;
+  isMasters: boolean;
   maturityOffsetYears: number;
   phvStatus: 'pre_phv' | 'circa_phv' | 'post_phv';
   epiphysealRiskLevel: 'low' | 'moderate' | 'high';
@@ -509,12 +513,14 @@ export interface CruxLabCrossAppSummary {
      export function computePillarScores(
        athlete: AthleteProfile,
        latestBenchmark: BenchmarkTest,
-       targetIrcra: number
+       targetIrcra: number,
+       disciplineOverride?: Discipline
      ): PillarScore[];
      export function computeGapAnalysis(
        athlete: AthleteProfile,
        latestBenchmark: BenchmarkTest,
-       targetIrcra: number
+       targetIrcra: number,
+       disciplineOverride?: Discipline
      ): GapAnalysis;
 
    src/engine/periodization.ts:

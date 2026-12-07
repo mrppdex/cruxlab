@@ -1,4 +1,5 @@
 import type {
+  AthleteProfile,
   Discipline,
   PhaseType,
   PlannedSession,
@@ -13,6 +14,9 @@ export interface SessionBuildContext {
   volumeMultiplier: number;
   intensityMultiplier: number;
   limiterFocus?: string;
+  athlete?: AthleteProfile;
+  isYouth?: boolean;
+  discipline?: Discipline;
 }
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -192,6 +196,9 @@ export function buildMaxFingerStrengthSession(ctx: SessionBuildContext): Planned
 }
 
 export function buildPowerRfdSession(ctx: SessionBuildContext): PlannedSession {
+  const isYouth = ctx.isYouth ?? (ctx.athlete ? ctx.athlete.age < 19 : false);
+  const isLeadOnly = ctx.discipline === 'lead';
+
   const blocks: SessionBlock[] = [
     buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['levernier_2019']),
     {
@@ -213,7 +220,7 @@ export function buildPowerRfdSession(ctx: SessionBuildContext): PlannedSession {
     },
     {
       id: `${ctx.idPrefix}-footon-power`,
-      name: 'Feet-On Explosive Board Moves',
+      name: isLeadOnly ? 'Feet-On Explosive Crux Recruitment Moves' : 'Feet-On Explosive Board Moves',
       category: 'power_rfd',
       durationMin: scaleDuration(30, ctx.volumeMultiplier, 15),
       sets: scaleSets(5, ctx.volumeMultiplier),
@@ -222,20 +229,29 @@ export function buildPowerRfdSession(ctx: SessionBuildContext): PlannedSession {
       restSec: 150,
       gripType: 'open_hand',
       targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
-      instructions:
-        'Do dynamic deadpoints and big, snappy catches on a steep 35–45° board while keeping your feet on holds the whole time.',
+      instructions: isLeadOnly
+        ? 'Do crisp dynamic deadpoints and fast latching moves on steep crux terrain while keeping your feet engaged for rapid recruitment.'
+        : 'Do dynamic deadpoints and big, snappy catches on a steep 35–45° board while keeping your feet on holds the whole time.',
       studyIds: ['stien_2021_rfd', 'schoffl_2022_ajsm', 'schoffl_2022_csmr'],
     },
     buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
   ];
 
+  const safetyNote = isYouth
+    ? 'We use feet-on explosive bouldering instead of campus jumps to keep growing joints and fingers safe.'
+    : 'Feet-on explosive recruitment builds rapid finger force while minimizing shock load on finger pulleys and elbow tendons for long-term tendon longevity.';
+
   return finalizeSession(
     ctx,
     'strength',
-    'Fast Finger Pulls & Explosive Bouldering',
-    'Train quick, snappy finger power and dynamic board moves',
+    isLeadOnly
+      ? 'Fast Finger Pulls & Explosive Crux Power'
+      : 'Fast Finger Pulls & Explosive Bouldering',
+    isLeadOnly
+      ? 'Train quick, snappy finger power and dynamic crux latching'
+      : 'Train quick, snappy finger power and dynamic board moves',
     blocks,
-    ['We use feet-on explosive bouldering instead of campus jumps to keep growing joints and fingers safe.'],
+    [safetyNote],
   );
 }
 
@@ -310,6 +326,96 @@ export function buildBoulderVolumeSession(ctx: SessionBuildContext): PlannedSess
     'boulder',
     'Flash-Style Bouldering & Movement Variety',
     'Climb lots of different styles cleanly on your first try',
+    blocks,
+  );
+}
+
+export function buildBoulderPowerEnduranceSession(ctx: SessionBuildContext): PlannedSession {
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['medernach_2016']),
+    {
+      id: `${ctx.idPrefix}-boulder-4x4`,
+      name: 'Boulder 4×4 Power-Endurance & Density Circuits',
+      category: 'bouldering',
+      durationMin: scaleDuration(35, ctx.volumeMultiplier, 20),
+      sets: scaleSets(4, ctx.volumeMultiplier),
+      reps: 4,
+      workSec: 35,
+      restSec: 180,
+      gripType: 'half_crimp',
+      targetRpe: scaleRpe(8.0, ctx.intensityMultiplier),
+      instructions:
+        'Pick 4 boulders ~2 grades below your max and climb them back-to-back with minimal rest, then rest 3–4 minutes between sets. Stay crisp and efficient as pump builds.',
+      studyIds: ['medernach_2016', 'giles_2019', 'giles_2021', 'macleod_2007'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  return finalizeSession(
+    ctx,
+    'boulder',
+    'Boulder 4×4 Power-Endurance & Density',
+    'Build anaerobic boulder capacity and fast recovery between hard efforts',
+    blocks,
+  );
+}
+
+export function buildLeadOnsightVolumeSession(ctx: SessionBuildContext): PlannedSession {
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['fryer_2015']),
+    {
+      id: `${ctx.idPrefix}-lead-onsight`,
+      name: 'Onsight Lead Volume & Route-Reading Pyramid',
+      category: 'lead_climbing',
+      durationMin: scaleDuration(45, ctx.volumeMultiplier, 20),
+      sets: scaleSets(4, ctx.volumeMultiplier),
+      reps: 1,
+      workSec: 300,
+      restSec: 360,
+      gripType: 'open_hand',
+      targetRpe: scaleRpe(7.0, ctx.intensityMultiplier),
+      instructions:
+        'Climb 4 unfamiliar lead routes around your onsight grade. Spend 3–5 minutes reading sequences, clipping stances, and shake-out rests from the ground before tying in.',
+      studyIds: ['winkler_2022', 'fryer_2015', 'balas_2021', 'draper_2015'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  return finalizeSession(
+    ctx,
+    'lead',
+    'Onsight Lead Volume & Pacing Efficiency',
+    'Sharpen route reading, relaxed clipping, and first-go execution',
+    blocks,
+  );
+}
+
+export function buildLeadCruxPowerSession(ctx: SessionBuildContext): PlannedSession {
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 18, ['winkler_2022']),
+    {
+      id: `${ctx.idPrefix}-lead-crux`,
+      name: 'Lead Redpoint Crux Sequence Links',
+      category: 'lead_climbing',
+      durationMin: scaleDuration(40, ctx.volumeMultiplier, 20),
+      sets: scaleSets(4, ctx.volumeMultiplier),
+      reps: 2,
+      workSec: 45,
+      restSec: 240,
+      gripType: 'half_crimp',
+      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
+      instructions:
+        'Work 6–10 move crux sections on your target lead routes (or linked high-intensity route sequences). Rest 4 minutes between real tries so recruitment stays crisp.',
+      studyIds: ['stien_2021_lead_boulder', 'winkler_2022', 'fryer_2016'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  return finalizeSession(
+    ctx,
+    'lead',
+    'Lead Crux Sequencing & High-Intensity Links',
+    'Build crux-specific power and clean execution for redpoint breakthroughs',
     blocks,
   );
 }
@@ -567,7 +673,11 @@ export function buildTaperSharpenerSession(ctx: SessionBuildContext, discipline:
       gripType: 'half_crimp',
       targetRpe: 7.5,
       instructions:
-        'Cut your total climbing in half today—just do 2–3 snappy boulder problems or 2 short crux sequences with a full 3–4 minutes rest so you feel sharp, not tired.',
+        discipline === 'boulder'
+          ? 'Cut your total climbing in half today—just do 2–3 snappy boulder problems with a full 3–4 minutes rest so you feel sharp, not tired.'
+          : discipline === 'lead'
+            ? 'Cut your total climbing in half today—just climb 2 short lead crux sequences with a full 3–4 minutes rest so you feel sharp, not tired.'
+            : 'Cut your total climbing in half today—just do 2–3 snappy boulder problems or 2 short crux sequences with a full 3–4 minutes rest so you feel sharp, not tired.',
       studyIds: ['mujika_padilla_2003', 'banister_1975', 'levernier_2019'],
     },
     buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),

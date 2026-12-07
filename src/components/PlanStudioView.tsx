@@ -92,22 +92,51 @@ function formatGripLabel(grip?: string): string {
   return grip.replace('_', ' ');
 }
 
+function formatDisciplineLabel(discipline: Discipline): string {
+  if (discipline === 'boulder') return 'Boulder Only';
+  if (discipline === 'lead') return 'Lead Only';
+  return 'Boulder + Lead';
+}
+
+function getSessionDisciplineClass(discipline: PlannedSession['discipline']): string {
+  if (discipline === 'boulder') {
+    return 'border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)]';
+  }
+  if (discipline === 'lead') {
+    return 'border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]';
+  }
+  if (discipline === 'strength') {
+    return 'border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]';
+  }
+  if (discipline === 'competition') {
+    return 'border border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] text-[var(--accent-warning)]';
+  }
+  return 'border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]';
+}
+
 export function PlanStudioView() {
   const {
     athlete,
     gradeScale,
     activeGoal,
     activePlan,
+    updateAthlete,
     updateGoal,
+    regeneratePlan,
     syncPreferredTrainingDays,
     togglePlannedSessionCompleted,
   } = useClimbingStore();
+
+  const isYouth = athlete.age < 19;
+  const isMasters = athlete.age >= 35;
 
   const formId = useId();
   const goalHeadingId = useId();
 
   const [goalType, setGoalType] = useState<TrainingGoal['type']>(activeGoal.type);
-  const [discipline, setDiscipline] = useState<Discipline>(activeGoal.discipline);
+  const [discipline, setDiscipline] = useState<Discipline>(
+    activeGoal.discipline ?? athlete.primaryDiscipline ?? 'combined'
+  );
   const [targetBoulderIrcra, setTargetBoulderIrcra] = useState<number>(
     activeGoal.targetBoulderIrcra ?? Math.min(30, athlete.currentBoulderIrcra + 1)
   );
@@ -115,7 +144,12 @@ export function PlanStudioView() {
     activeGoal.targetLeadIrcra ?? Math.min(30, athlete.currentLeadIrcra + 1)
   );
   const [competitionName, setCompetitionName] = useState<string>(
-    activeGoal.competitionName ?? 'National Youth Championship'
+    activeGoal.competitionName ??
+      (isYouth
+        ? 'National Youth Championship'
+        : isMasters
+          ? 'Masters Open Championship'
+          : 'National Open Championship')
   );
   const [competitionLevel, setCompetitionLevel] = useState<
     NonNullable<TrainingGoal['competitionLevel']>
@@ -141,6 +175,50 @@ export function PlanStudioView() {
       activeGoal.preferredTrainingDays ?? athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS;
     setSelectedDays([...next].sort((a, b) => a - b));
   }, [activeGoal.preferredTrainingDays, athlete.preferredTrainingDays]);
+
+  useEffect(() => {
+    setDiscipline(activeGoal.discipline ?? athlete.primaryDiscipline ?? 'combined');
+  }, [activeGoal.discipline, athlete.primaryDiscipline]);
+
+  useEffect(() => {
+    setGoalType(activeGoal.type);
+  }, [activeGoal.type]);
+
+  useEffect(() => {
+    if (activeGoal.targetBoulderIrcra !== undefined) {
+      setTargetBoulderIrcra(activeGoal.targetBoulderIrcra);
+    }
+  }, [activeGoal.targetBoulderIrcra]);
+
+  useEffect(() => {
+    if (activeGoal.targetLeadIrcra !== undefined) {
+      setTargetLeadIrcra(activeGoal.targetLeadIrcra);
+    }
+  }, [activeGoal.targetLeadIrcra]);
+
+  useEffect(() => {
+    setTargetDate(activeGoal.targetDate);
+  }, [activeGoal.targetDate]);
+
+  useEffect(() => {
+    setWeeksAvailable(activeGoal.weeksAvailable);
+  }, [activeGoal.weeksAvailable]);
+
+  useEffect(() => {
+    setPreferredModel(activeGoal.preferredModel);
+  }, [activeGoal.preferredModel]);
+
+  const handleDisciplineChange = (nextDisc: Discipline) => {
+    setDiscipline(nextDisc);
+    updateAthlete({ primaryDiscipline: nextDisc });
+    if (activePlan && activePlan.goal.discipline !== nextDisc) {
+      regeneratePlan();
+    }
+    setSelectedWeekNum(1);
+    setPlanNotice(
+      `Switched to ${formatDisciplineLabel(nextDisc)} — synced Athlete Profile & regenerated macrocycle.`
+    );
+  };
 
   const athleteDaysSorted = useMemo(
     () => [...(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS)].sort((a, b) => a - b),
@@ -193,12 +271,15 @@ export function PlanStudioView() {
       tuneUpCompDates: goalType === 'competition' ? tuneUpDates : [],
     };
     updateGoal(patch);
+    if (athlete.primaryDiscipline !== discipline) {
+      updateAthlete({ primaryDiscipline: discipline });
+    }
     syncPreferredTrainingDays(selectedDays, syncWithProfile);
     setSelectedWeekNum(1);
     setPlanNotice(
-      `Generated ${weeksAvailable}-week (${selectedDays.length} days/wk) ${
-        goalType === 'competition' ? 'Competition' : 'Difficulty Grade'
-      } macrocycle targeting ${targetDate}.`
+      `Generated ${weeksAvailable}-week (${selectedDays.length} days/wk) ${formatDisciplineLabel(
+        discipline
+      )} ${goalType === 'competition' ? 'Competition' : 'Difficulty Grade'} macrocycle targeting ${targetDate}.`
     );
   };
 
@@ -261,7 +342,16 @@ export function PlanStudioView() {
             Goal-driven <TermTooltip termId="macrocycle">macrocycle</TermTooltip> builder with{' '}
             <TermTooltip termId="banister">Banister</TermTooltip>{' '}
             <TermTooltip termId="taper">taper</TermTooltip> modeling,{' '}
-            <TermTooltip termId="phv">PHV</TermTooltip> guardrails, and exact prescription blocks.
+            {isYouth ? (
+              <>
+                <TermTooltip termId="phv">PHV</TermTooltip> guardrails
+              </>
+            ) : isMasters ? (
+              'masters tendon-longevity guardrails'
+            ) : (
+              'load & tendon guardrails'
+            )}
+            , and exact prescription blocks.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -356,7 +446,7 @@ export function PlanStudioView() {
                       name={`${formId}-discipline`}
                       value={d}
                       checked={discipline === d}
-                      onChange={() => setDiscipline(d)}
+                      onChange={() => handleDisciplineChange(d)}
                       className="sr-only"
                     />
                     {d}
@@ -655,9 +745,50 @@ export function PlanStudioView() {
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">{activePlan.modelRationale}</p>
               </div>
-              <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-mono-telemetry">
-                {activePlan.weeks.length} Weeks • {activePlan.goal.sessionsPerWeek} Sessions/wk
-              </span>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono-telemetry">
+                <span
+                  className={`rounded-md border px-2.5 py-1 font-semibold ${
+                    activePlan.goal.discipline === 'boulder'
+                      ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)]'
+                      : activePlan.goal.discipline === 'lead'
+                        ? 'border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
+                  }`}
+                >
+                  {formatDisciplineLabel(activePlan.goal.discipline)}
+                </span>
+                {activePlan.goal.type === 'difficulty_grade' &&
+                  activePlan.goal.discipline !== 'lead' &&
+                  activePlan.goal.targetBoulderIrcra !== undefined && (
+                    <span className="rounded-md border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] px-2.5 py-1 text-[var(--accent-boulder)]">
+                      Target Boulder:{' '}
+                      {
+                        formatBoulderAndLead(
+                          activePlan.goal.targetBoulderIrcra,
+                          activePlan.goal.targetLeadIrcra ?? athlete.currentLeadIrcra,
+                          gradeScale
+                        ).boulder
+                      }
+                    </span>
+                  )}
+                {activePlan.goal.type === 'difficulty_grade' &&
+                  activePlan.goal.discipline !== 'boulder' &&
+                  activePlan.goal.targetLeadIrcra !== undefined && (
+                    <span className="rounded-md border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2.5 py-1 text-[var(--accent-lead)]">
+                      Target Lead:{' '}
+                      {
+                        formatBoulderAndLead(
+                          activePlan.goal.targetBoulderIrcra ?? athlete.currentBoulderIrcra,
+                          activePlan.goal.targetLeadIrcra,
+                          gradeScale
+                        ).lead
+                      }
+                    </span>
+                  )}
+                <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-2.5 py-1">
+                  {activePlan.weeks.length} Weeks • {activePlan.goal.sessionsPerWeek} Sessions/wk
+                </span>
+              </div>
             </div>
 
             <div className="flex w-full flex-col gap-2 sm:flex-row">
@@ -809,7 +940,7 @@ export function PlanStudioView() {
             </div>
           </section>
 
-          {/* Youth & Female Safety Summary Banner */}
+          {/* Age-Aware Safety Guardrails Summary Banner */}
           {activePlan.safetySummary.activeRules.length > 0 && (
             <section
               className="rounded-xl border border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] p-4"
@@ -819,16 +950,32 @@ export function PlanStudioView() {
                 <div className="flex items-center gap-2">
                   <ShieldAlert className="h-5 w-5 text-[var(--accent-warning)]" aria-hidden="true" />
                   <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                    Active Youth &amp; Female Safety Guardrails (
-                    <TermTooltip termId="phv">PHV</TermTooltip>:{' '}
-                    {activePlan.safetySummary.phvStatus.replace('_', '-')} |{' '}
-                    <TermTooltip termId="epiphyseal_risk">Epiphyseal Risk</TermTooltip>:{' '}
-                    {activePlan.safetySummary.epiphysealRiskLevel})
+                    {(activePlan.safetySummary.isYouth ?? isYouth) ? (
+                      <>
+                        Active Youth &amp; Female Safety Guardrails (
+                        <TermTooltip termId="phv">PHV</TermTooltip>:{' '}
+                        {activePlan.safetySummary.phvStatus.replace('_', '-')} |{' '}
+                        <TermTooltip termId="epiphyseal_risk">Epiphyseal Risk</TermTooltip>:{' '}
+                        {activePlan.safetySummary.epiphysealRiskLevel})
+                      </>
+                    ) : (activePlan.safetySummary.isMasters ?? isMasters) ? (
+                      <>
+                        Active Masters ({athlete.age}y) Tendon Longevity Guardrails (Tendon Risk:{' '}
+                        {activePlan.safetySummary.epiphysealRiskLevel})
+                      </>
+                    ) : (
+                      <>
+                        Active Adult ({athlete.age}y) Load &amp; Recovery Guardrails (Load Risk:{' '}
+                        {activePlan.safetySummary.epiphysealRiskLevel})
+                      </>
+                    )}
                   </h3>
                 </div>
                 <div className="flex gap-1.5">
                   <CitationBadge studyId="schoffl_2020" compact />
-                  <CitationBadge studyId="mountjoy_2023" compact />
+                  {activePlan.safetySummary.redsGuardrailActive && (
+                    <CitationBadge studyId="mountjoy_2023" compact />
+                  )}
                 </div>
               </div>
               <ul className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -848,12 +995,23 @@ export function PlanStudioView() {
           {/* Interactive Week & Day Session Browser */}
           <section className="telemetry-card p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Calendar className="h-5 w-5 text-[var(--accent-boulder)]" aria-hidden="true" />
                 <h3 className="font-display text-base font-semibold">
                   Interactive <TermTooltip termId="microcycle">Microcycle</TermTooltip> &amp; Session
                   Browser
                 </h3>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
+                    activePlan.goal.discipline === 'boulder'
+                      ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)]'
+                      : activePlan.goal.discipline === 'lead'
+                        ? 'border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {formatDisciplineLabel(activePlan.goal.discipline)}
+                </span>
               </div>
               {selectedWeek && (
                 <div className="flex flex-wrap items-center gap-2 text-xs font-mono-telemetry">
@@ -929,7 +1087,11 @@ export function PlanStudioView() {
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                          <span
+                            className={`rounded px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider ${getSessionDisciplineClass(
+                              session.discipline
+                            )}`}
+                          >
                             {session.dayLabel} • {session.discipline}
                           </span>
                           <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">

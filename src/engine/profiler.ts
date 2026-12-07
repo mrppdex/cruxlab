@@ -2,6 +2,7 @@ import { getBenchmarkForIrcra } from '../data/benchmarks';
 import type {
   AthleteProfile,
   BenchmarkTest,
+  Discipline,
   GapAnalysis,
   PillarScore,
 } from '../types/climbing';
@@ -57,15 +58,29 @@ export function computeMaturityOffset(athlete: AthleteProfile): number {
 }
 
 /**
+ * Realistic sex-adjustment factor for strength/force/power norms relative to female baseline norms.
+ * Female athletes remain 1.0 (100% unchanged); male athletes apply a modest 1.10 multiplier.
+ */
+const MALE_PHYSICAL_NORM_MULTIPLIER = 1.1;
+
+function getSexNormMultiplier(sex: AthleteProfile['sex']): number {
+  return sex === 'male' ? MALE_PHYSICAL_NORM_MULTIPLIER : 1.0;
+}
+
+/**
  * Computes the 6-pillar z-score and percentile profile relative to target IRCRA grade norms.
+ * Discipline-aware via `disciplineOverride ?? athlete.primaryDiscipline ?? 'combined'`.
  */
 export function computePillarScores(
   athlete: AthleteProfile,
   latestBenchmark: BenchmarkTest,
-  targetIrcra: number
+  targetIrcra: number,
+  disciplineOverride?: Discipline
 ): PillarScore[] {
+  const discipline: Discipline = disciplineOverride ?? athlete.primaryDiscipline ?? 'combined';
   const bw = Math.max(25, athlete.weightKg);
   const norm = getBenchmarkForIrcra(targetIrcra);
+  const sexMult = getSexNormMultiplier(athlete.sex);
 
   const maxHangPctBw = ((bw + latestBenchmark.maxHang7sKg) / bw) * 100;
   const rfd200PctBw = (latestBenchmark.rfd200msKgPerSec / bw) * 100;
@@ -73,13 +88,28 @@ export function computePillarScores(
   const pullupPctBw = ((bw + latestBenchmark.pullupMaxAddedKg) / bw) * 100;
   const wPrimePctBwSec = (latestBenchmark.wPrimeKgSec / bw) * 100;
 
-  const flashRatioPct =
-    athlete.currentBoulderIrcra > 0
-      ? (athlete.flashBoulderIrcra / athlete.currentBoulderIrcra) * 100
-      : 60;
   const mobilityPct =
     ((latestBenchmark.shoulderMobilityScore + latestBenchmark.hipMobilityScore) / 2) * 10;
-  const movementFlashComposite = 0.6 * flashRatioPct + 0.4 * mobilityPct;
+
+  let efficiencyPct: number;
+  if (discipline === 'lead') {
+    // Lead onsight-to-redpoint ratio normalized against 0.88 high-efficiency target
+    const leadOnsightRatio =
+      athlete.currentLeadIrcra > 0
+        ? athlete.onsightLeadIrcra / athlete.currentLeadIrcra
+        : 0.6;
+    efficiencyPct = Math.min(100, (leadOnsightRatio / 0.88) * 100);
+  } else {
+    // Boulder and combined preserve flashBoulderIrcra / currentBoulderIrcra ratio
+    efficiencyPct =
+      athlete.currentBoulderIrcra > 0
+        ? (athlete.flashBoulderIrcra / athlete.currentBoulderIrcra) * 100
+        : 60;
+  }
+  const movementFlashComposite = 0.6 * efficiencyPct + 0.4 * mobilityPct;
+
+  const scaleNorm = (val: number) =>
+    sexMult === 1.0 ? val : Number((val * sexMult).toFixed(1));
 
   const pillars: {
     key: string;
@@ -93,7 +123,7 @@ export function computePillarScores(
       key: 'max_finger_mvc',
       label: 'Max Finger MVC',
       athleteValue: Number(maxHangPctBw.toFixed(1)),
-      targetNormValue: norm.femaleMaxHangPctBw,
+      targetNormValue: scaleNorm(norm.femaleMaxHangPctBw),
       sd: 12,
       unit: '%BW',
     },
@@ -101,7 +131,7 @@ export function computePillarScores(
       key: 'rfd_200ms',
       label: 'RFD 200ms',
       athleteValue: Number(rfd200PctBw.toFixed(1)),
-      targetNormValue: norm.femaleRfd200PctBw,
+      targetNormValue: scaleNorm(norm.femaleRfd200PctBw),
       sd: 75,
       unit: '%BW/s',
     },
@@ -109,7 +139,7 @@ export function computePillarScores(
       key: 'critical_force',
       label: 'Critical Force',
       athleteValue: Number(cfPctBw.toFixed(1)),
-      targetNormValue: norm.femaleCfPctBw,
+      targetNormValue: scaleNorm(norm.femaleCfPctBw),
       sd: 6,
       unit: '%BW',
     },
@@ -117,13 +147,13 @@ export function computePillarScores(
       key: 'pulling_power',
       label: 'Pulling Power',
       athleteValue: Number(pullupPctBw.toFixed(1)),
-      targetNormValue: norm.femalePullupPctBw,
+      targetNormValue: scaleNorm(norm.femalePullupPctBw),
       sd: 12,
       unit: '%BW',
     },
     {
       key: 'movement_flash',
-      label: 'Movement & Flash',
+      label: discipline === 'lead' ? 'Movement & Onsight' : 'Movement & Flash',
       athleteValue: Number(movementFlashComposite.toFixed(1)),
       targetNormValue: norm.femaleFlashRatePct,
       sd: 10,
@@ -133,7 +163,7 @@ export function computePillarScores(
       key: 'w_prime_endurance',
       label: "Anaerobic W' & Endurance",
       athleteValue: Number(wPrimePctBwSec.toFixed(1)),
-      targetNormValue: norm.femaleWPrimePctBwSec,
+      targetNormValue: scaleNorm(norm.femaleWPrimePctBwSec),
       sd: 65,
       unit: '%BW·s',
     },
@@ -153,7 +183,16 @@ export function computePillarScores(
   });
 }
 
-const PILLAR_RECS: Record<string, { boulderWeight: number; leadWeight: number; rec: string }> = {
+const PILLAR_RECS: Record<
+  string,
+  {
+    boulderWeight: number;
+    leadWeight: number;
+    rec: string;
+    boulderRec?: string;
+    leadRec?: string;
+  }
+> = {
   max_finger_mvc: {
     boulderWeight: 0.3,
     leadWeight: 0.2,
@@ -168,6 +207,8 @@ const PILLAR_RECS: Record<string, { boulderWeight: number; leadWeight: number; r
     boulderWeight: 0.1,
     leadWeight: 0.35,
     rec: 'Build forearm aerobic capillarization via 7s:3s submaximal repeaters & ARC traverse blocks.',
+    boulderRec:
+      'Build between-attempt forearm recovery via 7s:3s submaximal repeaters & dense flash boulder circuits.',
   },
   pulling_power: {
     boulderWeight: 0.15,
@@ -178,32 +219,44 @@ const PILLAR_RECS: Record<string, { boulderWeight: number; leadWeight: number; r
     boulderWeight: 0.1,
     leadWeight: 0.1,
     rec: 'Schedule onsight/flash volume sessions with pre-climb visualization and hip/shoulder mobility.',
+    boulderRec:
+      'Schedule flash boulder volume sessions with pre-climb beta reading and hip/shoulder mobility.',
+    leadRec:
+      'Schedule onsight lead volume sessions with 6-min route reading, rest-stance pacing, and hip/shoulder mobility.',
   },
   w_prime_endurance: {
     boulderWeight: 0.1,
     leadWeight: 0.15,
     rec: 'Target anaerobic capacity with 4x4 boulder intervals or 30–45s high-intensity lead sequences.',
+    boulderRec:
+      'Target anaerobic capacity with 4x4 boulder intervals and dense sub-limit problem circuits.',
+    leadRec:
+      'Target anaerobic capacity with 30–45s high-intensity lead sequences and 4x4 route intervals.',
   },
 };
 
 /**
  * Multivariate grade-prediction regression + physical-vs-technical gap & ROI sensitivity analysis.
+ * Discipline-aware via `disciplineOverride ?? athlete.primaryDiscipline ?? 'combined'`.
  */
 export function computeGapAnalysis(
   athlete: AthleteProfile,
   latestBenchmark: BenchmarkTest,
-  targetIrcra: number
+  targetIrcra: number,
+  disciplineOverride?: Discipline
 ): GapAnalysis {
-  const pillars = computePillarScores(athlete, latestBenchmark, targetIrcra);
+  const discipline: Discipline = disciplineOverride ?? athlete.primaryDiscipline ?? 'combined';
+  const pillars = computePillarScores(athlete, latestBenchmark, targetIrcra, discipline);
+  const sexMult = getSexNormMultiplier(athlete.sex);
 
   // Convert each pillar's value to an implied IRCRA grade using empirical slope from norms
-  const slopesPerIrcra: Record<string, { base12: number; slope: number }> = {
-    max_finger_mvc: { base12: 92, slope: 5.19 },
-    rfd_200ms: { base12: 210, slope: 34.06 },
-    critical_force: { base12: 34, slope: 2.0 },
-    pulling_power: { base12: 95, slope: 4.19 },
-    movement_flash: { base12: 45, slope: 2.19 },
-    w_prime_endurance: { base12: 310, slope: 25.0 },
+  const slopesPerIrcra: Record<string, { base12: number; slope: number; physical: boolean }> = {
+    max_finger_mvc: { base12: 92, slope: 5.19, physical: true },
+    rfd_200ms: { base12: 210, slope: 34.06, physical: true },
+    critical_force: { base12: 34, slope: 2.0, physical: true },
+    pulling_power: { base12: 95, slope: 4.19, physical: true },
+    movement_flash: { base12: 45, slope: 2.19, physical: false },
+    w_prime_endurance: { base12: 310, slope: 25.0, physical: true },
   };
 
   let predictedBoulderIrcra = 0;
@@ -212,31 +265,54 @@ export function computeGapAnalysis(
   const limiters = pillars.map((p) => {
     const model = slopesPerIrcra[p.key];
     const meta = PILLAR_RECS[p.key];
-    const impliedIrcra = 12 + (p.athleteValue - model.base12) / model.slope;
+    const normFactor = model.physical ? sexMult : 1.0;
+    const effectiveBase12 = model.base12 * normFactor;
+    const effectiveSlope = model.slope * normFactor;
+    const impliedIrcra = 12 + (p.athleteValue - effectiveBase12) / effectiveSlope;
 
     predictedBoulderIrcra += meta.boulderWeight * impliedIrcra;
     predictedLeadIrcra += meta.leadWeight * impliedIrcra;
 
-    // Sensitivity: +10% of athlete's current value -> IRCRA grade gain
+    // Sensitivity: +10% of athlete's current value -> IRCRA grade gain weighted by active discipline
     const tenPctDelta = p.athleteValue * 0.1;
-    const avgWeight = (meta.boulderWeight + meta.leadWeight) / 2;
+    const activeWeight =
+      discipline === 'boulder'
+        ? meta.boulderWeight
+        : discipline === 'lead'
+          ? meta.leadWeight
+          : (meta.boulderWeight + meta.leadWeight) / 2;
     const roiGradeGainPer10Pct = Number(
-      ((tenPctDelta / model.slope) * avgWeight * 2.2).toFixed(2)
+      ((tenPctDelta / effectiveSlope) * activeWeight * 2.2).toFixed(2)
     );
 
     const gap = Number((p.athleteValue - p.targetNormValue).toFixed(1));
+    const recommendation =
+      discipline === 'boulder' && meta.boulderRec
+        ? meta.boulderRec
+        : discipline === 'lead' && meta.leadRec
+          ? meta.leadRec
+          : meta.rec;
 
     return {
       pillar: p.label,
       gap,
       roiGradeGainPer10Pct,
-      recommendation: meta.rec,
+      recommendation,
       zScore: p.zScore,
+      activeWeight,
     };
   });
 
-  // Sort limiters: most negative zScore (biggest deficit vs target norm) first
-  limiters.sort((a, b) => a.zScore - b.zScore);
+  // Sort limiters: for combined preserve raw zScore order; for boulder/lead prioritize discipline-weighted deficits
+  if (discipline === 'combined') {
+    limiters.sort((a, b) => a.zScore - b.zScore);
+  } else {
+    const priorityScore = (item: { zScore: number; activeWeight: number }) =>
+      item.zScore < 0
+        ? item.zScore * item.activeWeight
+        : item.zScore * (1 - item.activeWeight);
+    limiters.sort((a, b) => priorityScore(a) - priorityScore(b));
+  }
 
   const roundedBoulder = Number(
     Math.max(10, Math.min(30, predictedBoulderIrcra)).toFixed(1)
@@ -245,9 +321,19 @@ export function computeGapAnalysis(
     Math.max(10, Math.min(30, predictedLeadIrcra)).toFixed(1)
   );
 
-  const actualAvg = (athlete.currentBoulderIrcra + athlete.currentLeadIrcra) / 2;
-  const predictedAvg = (roundedBoulder + roundedLead) / 2;
-  const physicalVsTechnicalDelta = Number((predictedAvg - actualAvg).toFixed(2));
+  const actualIrcra =
+    discipline === 'boulder'
+      ? athlete.currentBoulderIrcra
+      : discipline === 'lead'
+        ? athlete.currentLeadIrcra
+        : (athlete.currentBoulderIrcra + athlete.currentLeadIrcra) / 2;
+  const predictedIrcra =
+    discipline === 'boulder'
+      ? roundedBoulder
+      : discipline === 'lead'
+        ? roundedLead
+        : (roundedBoulder + roundedLead) / 2;
+  const physicalVsTechnicalDelta = Number((predictedIrcra - actualIrcra).toFixed(2));
 
   return {
     predictedBoulderIrcra: roundedBoulder,

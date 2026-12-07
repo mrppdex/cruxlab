@@ -34,11 +34,17 @@ import {
   predictTimeToExhaustion,
 } from '../engine/criticalForce';
 import { computeBanisterForecast, computeEwmaAcwrSeries } from '../engine/loadModel';
-import { computeGapAnalysis } from '../engine/profiler';
+import { computeGapAnalysis, computePillarScores } from '../engine/profiler';
 import { gradeLabelToIrcra, ircraToGradeLabel } from '../engine/grades';
 import { CitationBadge } from './CitationBadge';
 import { TermTooltip } from './TermTooltip';
-import type { CriticalForceTrial, GradeScale, GripType, SessionLog } from '../types/climbing';
+import type {
+  CriticalForceTrial,
+  Discipline,
+  GradeScale,
+  GripType,
+  SessionLog,
+} from '../types/climbing';
 
 const DEFAULT_TRIALS: CriticalForceTrial[] = [
   { durationSec: 15, forceKg: 52.0 },
@@ -47,6 +53,12 @@ const DEFAULT_TRIALS: CriticalForceTrial[] = [
   { durationSec: 180, forceKg: 31.2 },
 ];
 
+function getDisciplineLabel(discipline: Discipline): string {
+  if (discipline === 'boulder') return 'Boulder Only';
+  if (discipline === 'lead') return 'Lead Only';
+  return 'Boulder + Lead';
+}
+
 export function AnalyticsLabView() {
   const { athlete, benchmarks, sessionLogs, activeGoal, gradeScale, addSessionLog } =
     useClimbingStore();
@@ -54,6 +66,11 @@ export function AnalyticsLabView() {
   const cfFormId = useId();
   const logFormId = useId();
   const gradeConvId = useId();
+
+  const activeDiscipline: Discipline =
+    activeGoal.discipline ?? athlete.primaryDiscipline ?? 'combined';
+  const disciplineLabel = getDisciplineLabel(activeDiscipline);
+  const safeWeightKg = Number.isFinite(athlete.weightKg) && athlete.weightKg > 0 ? athlete.weightKg : 60;
 
   const latestBenchmark = benchmarks[benchmarks.length - 1];
 
@@ -71,15 +88,24 @@ export function AnalyticsLabView() {
 
   const cfResult = useMemo(() => {
     if (cfMethod === 'giles_7_3') {
-      return computeCriticalForceGiles73(gilesEndForce, athlete.weightKg, gilesPeakForce, gilesReps);
+      const safeEnd = Number.isFinite(gilesEndForce) && gilesEndForce > 0 ? gilesEndForce : 20;
+      const safePeak = Number.isFinite(gilesPeakForce) && gilesPeakForce > 0 ? gilesPeakForce : 40;
+      const safeReps = Number.isFinite(gilesReps) && gilesReps >= 1 ? gilesReps : 24;
+      return computeCriticalForceGiles73(safeEnd, safeWeightKg, safePeak, safeReps);
     }
-    return computeCriticalForceMultiTrial(olsTrials, athlete.weightKg);
-  }, [cfMethod, gilesEndForce, athlete.weightKg, gilesPeakForce, gilesReps, olsTrials]);
+    const validTrials = olsTrials.filter(
+      (t) => Number.isFinite(t.durationSec) && t.durationSec > 0 && Number.isFinite(t.forceKg) && t.forceKg > 0
+    );
+    return computeCriticalForceMultiTrial(
+      validTrials.length >= 2 ? validTrials : DEFAULT_TRIALS,
+      safeWeightKg
+    );
+  }, [cfMethod, gilesEndForce, safeWeightKg, gilesPeakForce, gilesReps, olsTrials]);
 
   const predictedTteSec = useMemo(
     () =>
       predictTimeToExhaustion(
-        targetHoldForceKg,
+        Number.isFinite(targetHoldForceKg) && targetHoldForceKg > 0 ? targetHoldForceKg : 40,
         cfResult.criticalForceKg,
         cfResult.wPrimeKgSec
       ),
@@ -102,8 +128,14 @@ export function AnalyticsLabView() {
   // --- Quick Session Logger State ---
   const todayIso = new Date().toISOString().slice(0, 10);
   const [logDate, setLogDate] = useState<string>(todayIso);
-  const [logTitle, setLogTitle] = useState<string>('Limit Boulder + 20mm Half-Crimp');
-  const [logDiscipline, setLogDiscipline] = useState<SessionLog['discipline']>('boulder');
+  const [logTitle, setLogTitle] = useState<string>(
+    activeDiscipline === 'lead'
+      ? 'Lead Endurance + 20mm Half-Crimp'
+      : 'Limit Boulder + 20mm Half-Crimp'
+  );
+  const [logDiscipline, setLogDiscipline] = useState<SessionLog['discipline']>(
+    activeDiscipline === 'lead' ? 'lead' : 'boulder'
+  );
   const [logDuration, setLogDuration] = useState<number>(95);
   const [logRpe, setLogRpe] = useState<number>(7);
   const [logEdgeMm, setLogEdgeMm] = useState<number>(20);
@@ -126,9 +158,11 @@ export function AnalyticsLabView() {
   };
 
   // --- IRCRA Grade Converter ---
-  const [convIrcra, setConvIrcra] = useState<number>(athlete.currentBoulderIrcra);
+  const initialConvIrcra =
+    activeDiscipline === 'lead' ? athlete.currentLeadIrcra : athlete.currentBoulderIrcra;
+  const [convIrcra, setConvIrcra] = useState<number>(initialConvIrcra);
   const [gradeInput, setGradeInput] = useState<string>(
-    ircraToGradeLabel(athlete.currentBoulderIrcra, gradeScale)
+    ircraToGradeLabel(initialConvIrcra, gradeScale)
   );
   const [gradeInputScale, setGradeInputScale] = useState<GradeScale>(gradeScale);
   const [gradeError, setGradeError] = useState<string>('');
@@ -148,15 +182,27 @@ export function AnalyticsLabView() {
   };
 
   // --- Multivariate Regression Sensitivity / Highest-ROI Limiter ---
-  const targetIrcra =
-    activeGoal.targetBoulderIrcra ??
-    activeGoal.targetLeadIrcra ??
-    Math.max(athlete.currentBoulderIrcra, athlete.currentLeadIrcra) + 1;
+  const targetIrcra = useMemo(() => {
+    if (activeDiscipline === 'boulder') {
+      return activeGoal.targetBoulderIrcra ?? athlete.currentBoulderIrcra + 1;
+    }
+    if (activeDiscipline === 'lead') {
+      return activeGoal.targetLeadIrcra ?? athlete.currentLeadIrcra + 1;
+    }
+    const boulderTarget = activeGoal.targetBoulderIrcra ?? athlete.currentBoulderIrcra + 1;
+    const leadTarget = activeGoal.targetLeadIrcra ?? athlete.currentLeadIrcra + 1;
+    return Math.round((boulderTarget + leadTarget) / 2);
+  }, [activeDiscipline, activeGoal, athlete]);
+
+  const pillarScores = useMemo(() => {
+    if (!latestBenchmark) return [];
+    return computePillarScores(athlete, latestBenchmark, targetIrcra, activeDiscipline);
+  }, [athlete, latestBenchmark, targetIrcra, activeDiscipline]);
 
   const gapAnalysis = useMemo(() => {
     if (!latestBenchmark) return null;
-    return computeGapAnalysis(athlete, latestBenchmark, targetIrcra);
-  }, [athlete, latestBenchmark, targetIrcra]);
+    return computeGapAnalysis(athlete, latestBenchmark, targetIrcra, activeDiscipline);
+  }, [athlete, latestBenchmark, targetIrcra, activeDiscipline]);
 
   const roiChartData = useMemo(() => {
     if (!gapAnalysis) return [];
@@ -203,6 +249,11 @@ export function AnalyticsLabView() {
             <CitationBadge studyId="giles_2019" compact />
           </div>
         </div>
+        {!latestBenchmark && (
+          <p className="mb-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+            Using interactive calculator defaults — add a benchmark test in Profile &amp; Safety to pre-fill with your personal test values.
+          </p>
+        )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Controls */}
@@ -520,65 +571,76 @@ export function AnalyticsLabView() {
           </div>
 
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={loadSeries} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
-                <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                  minTickGap={24}
-                />
-                <YAxis domain={[0, 2.0]} tick={{ fill: 'var(--chart-axis)', fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'var(--bg-surface-elevated)',
-                    borderColor: 'var(--border-strong)',
-                    borderRadius: '0.5rem',
-                    fontSize: '12px',
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <ReferenceArea
-                  y1={0.8}
-                  y2={1.3}
-                  fill="var(--accent-optimal)"
-                  fillOpacity={0.12}
-                  label={{
-                    value: 'Sweet Spot (0.8–1.3)',
-                    position: 'insideTopLeft',
-                    fill: 'var(--accent-optimal)',
-                    fontSize: 10,
-                  }}
-                />
-                <ReferenceLine
-                  y={1.5}
-                  stroke="var(--accent-risk)"
-                  strokeDasharray="4 4"
-                  label={{
-                    value: 'Danger > 1.5',
-                    position: 'insideTopRight',
-                    fill: 'var(--accent-risk)',
-                    fontSize: 10,
-                  }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="totalAcwr"
-                  name="Total ACWR (sRPE)"
-                  stroke="var(--accent-lead)"
-                  strokeWidth={2}
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="fingerAcwr"
-                  name="Finger ACWR (FLI)"
-                  stroke="var(--accent-boulder)"
-                  strokeWidth={2.5}
-                  dot={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
+            {loadSeries.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={loadSeries} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+                  <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="date"
+                    tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                    minTickGap={24}
+                  />
+                  <YAxis domain={[0, 2.0]} tick={{ fill: 'var(--chart-axis)', fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: 'var(--bg-surface-elevated)',
+                      borderColor: 'var(--border-strong)',
+                      borderRadius: '0.5rem',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <ReferenceArea
+                    y1={0.8}
+                    y2={1.3}
+                    fill="var(--accent-optimal)"
+                    fillOpacity={0.12}
+                    label={{
+                      value: 'Sweet Spot (0.8–1.3)',
+                      position: 'insideTopLeft',
+                      fill: 'var(--accent-optimal)',
+                      fontSize: 10,
+                    }}
+                  />
+                  <ReferenceLine
+                    y={1.5}
+                    stroke="var(--accent-risk)"
+                    strokeDasharray="4 4"
+                    label={{
+                      value: 'Danger > 1.5',
+                      position: 'insideTopRight',
+                      fill: 'var(--accent-risk)',
+                      fontSize: 10,
+                    }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="totalAcwr"
+                    name="Total ACWR (sRPE)"
+                    stroke="var(--accent-lead)"
+                    strokeWidth={2}
+                    dot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="fingerAcwr"
+                    name="Finger ACWR (FLI)"
+                    stroke="var(--accent-boulder)"
+                    strokeWidth={2.5}
+                    dot={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-5 text-center space-y-2">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  No sessions logged yet
+                </p>
+                <p className="text-xs text-[var(--text-secondary)] max-w-sm">
+                  Use the Quick Session Logger below, complete a planned session, or log one with AI Coach to chart Total vs. Finger EWMA ACWR.
+                </p>
+              </div>
+            )}
           </div>
         </section>
 
@@ -601,53 +663,64 @@ export function AnalyticsLabView() {
           </div>
 
           <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart
-                data={banisterHistory}
-                margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
-              >
-                <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
-                <XAxis
-                  dataKey="date"
-                  tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                  minTickGap={24}
-                />
-                <YAxis tick={{ fill: 'var(--chart-axis)', fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: 'var(--bg-surface-elevated)',
-                    borderColor: 'var(--border-strong)',
-                    borderRadius: '0.5rem',
-                    fontSize: '12px',
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Area
-                  type="monotone"
-                  dataKey="fitness"
-                  name="Fitness"
-                  stroke="var(--accent-lead)"
-                  fill="var(--accent-lead-soft)"
-                  strokeWidth={2}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="fatigue"
-                  name="Fatigue"
-                  stroke="var(--accent-risk)"
-                  strokeWidth={2}
-                  dot={false}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="performance"
-                  name="Performance"
-                  stroke="var(--accent-optimal)"
-                  strokeWidth={2.5}
-                  dot={false}
-                />
-              </ComposedChart>
-            </ResponsiveContainer>
+            {banisterHistory.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={banisterHistory}
+                  margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                >
+                  <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="date"
+                    tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                    minTickGap={24}
+                  />
+                  <YAxis tick={{ fill: 'var(--chart-axis)', fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: 'var(--bg-surface-elevated)',
+                      borderColor: 'var(--border-strong)',
+                      borderRadius: '0.5rem',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Area
+                    type="monotone"
+                    dataKey="fitness"
+                    name="Fitness"
+                    stroke="var(--accent-lead)"
+                    fill="var(--accent-lead-soft)"
+                    strokeWidth={2}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="fatigue"
+                    name="Fatigue"
+                    stroke="var(--accent-risk)"
+                    strokeWidth={2}
+                    dot={false}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="performance"
+                    name="Performance"
+                    stroke="var(--accent-optimal)"
+                    strokeWidth={2.5}
+                    dot={false}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-5 text-center space-y-2">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                  No Banister load history yet
+                </p>
+                <p className="text-xs text-[var(--text-secondary)] max-w-sm">
+                  Log your first climbing or hangboard session to build your rolling Fitness (CTL), Fatigue (ATL), and Performance curve.
+                </p>
+              </div>
+            )}
           </div>
         </section>
       </div>
@@ -895,105 +968,175 @@ export function AnalyticsLabView() {
       </div>
 
       {/* Section 4: Multivariate Regression Sensitivity ("Highest-ROI Limiter") */}
-      {gapAnalysis && (
-        <section className="telemetry-card p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="h-5 w-5 text-[var(--accent-risk)]" aria-hidden="true" />
-              <div>
-                <h3 className="font-display text-base font-semibold">
-                  Multivariate Regression Sensitivity —{' '}
-                  <TermTooltip termId="roi_limiter">Highest-ROI Limiters</TermTooltip>
-                </h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Predicted <TermTooltip termId="ircra">IRCRA</TermTooltip> grade gain per +10%
-                  pillar improvement toward target IRCRA {targetIrcra}.
-                </p>
-              </div>
+      <section className="telemetry-card p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <BarChart3 className="h-5 w-5 text-[var(--accent-risk)]" aria-hidden="true" />
+            <div>
+              <h3 className="font-display text-base font-semibold">
+                Multivariate Regression Sensitivity —{' '}
+                <TermTooltip termId="roi_limiter">Highest-ROI Limiters</TermTooltip>
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Predicted <TermTooltip termId="ircra">IRCRA</TermTooltip> grade gain per +10%
+                pillar improvement toward {disciplineLabel.toLowerCase()} target IRCRA {targetIrcra}.
+              </p>
             </div>
-            <div className="flex flex-wrap gap-2 text-xs font-mono-telemetry">
+          </div>
+          <div className="flex flex-wrap gap-2 text-xs font-mono-telemetry">
+            <span className="rounded bg-[var(--bg-surface-muted)] px-2.5 py-1 font-semibold">
+              {disciplineLabel}
+            </span>
+            {gapAnalysis && activeDiscipline !== 'lead' && (
               <span className="rounded bg-[var(--accent-boulder-soft)] px-2.5 py-1 text-[var(--accent-boulder)]">
                 Pred. Boulder: {gapAnalysis.predictedBoulderIrcra}
               </span>
+            )}
+            {gapAnalysis && activeDiscipline !== 'boulder' && (
               <span className="rounded bg-[var(--accent-lead-soft)] px-2.5 py-1 text-[var(--accent-lead)]">
                 Pred. Lead: {gapAnalysis.predictedLeadIrcra}
               </span>
+            )}
+            {gapAnalysis && (
               <span className="rounded bg-[var(--bg-surface-muted)] px-2.5 py-1">
                 Phys vs Tech Δ: {gapAnalysis.physicalVsTechnicalDelta > 0 ? '+' : ''}
                 {gapAnalysis.physicalVsTechnicalDelta}
               </span>
-            </div>
+            )}
           </div>
+        </div>
 
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <div className="h-64 lg:col-span-7">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={roiChartData}
-                  layout="vertical"
-                  margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
-                >
-                  <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
-                  <XAxis
-                    type="number"
-                    tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                    unit=" IRCRA"
-                  />
-                  <YAxis
-                    type="category"
-                    dataKey="pillar"
-                    width={140}
-                    tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: 'var(--bg-surface-elevated)',
-                      borderColor: 'var(--border-strong)',
-                      borderRadius: '0.5rem',
-                      fontSize: '12px',
-                    }}
-                    formatter={(val: number) => [`+${val} IRCRA / 10%`, 'ROI Grade Gain']}
-                  />
-                  <Bar dataKey="roiGradeGainPer10Pct" name="ROI Grade Gain (+IRCRA / 10%)">
-                    {roiChartData.map((entry, idx) => (
-                      <Cell
-                        key={entry.pillar}
-                        fill={idx === 0 ? 'var(--accent-boulder)' : 'var(--accent-lead)'}
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+        {gapAnalysis ? (
+          <div className="space-y-4">
+            {pillarScores.length > 0 && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                {pillarScores.map((pillar) => {
+                  const pct =
+                    pillar.targetNormValue > 0 && Number.isFinite(pillar.athleteValue)
+                      ? Math.round((pillar.athleteValue / pillar.targetNormValue) * 100)
+                      : 100;
+                  return (
+                    <div
+                      key={pillar.key}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-2.5"
+                    >
+                      <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {pillar.label}
+                      </div>
+                      <div className="mt-0.5 font-mono-telemetry text-sm font-bold text-[var(--text-primary)]">
+                        {pillar.athleteValue.toFixed(1)}{' '}
+                        <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                          {pillar.unit}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono-telemetry text-[var(--text-secondary)]">
+                        {pct}% of target norm
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-            <div className="space-y-2 lg:col-span-5">
-              {gapAnalysis.limiters.slice(0, 4).map((lim, idx) => (
-                <div
-                  key={lim.pillar}
-                  className={`rounded-lg border p-3 text-xs ${
-                    idx === 0
-                      ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {idx === 0 ? '★ Top ROI: ' : ''}
-                      {lim.pillar}
-                    </span>
-                    <span className="font-mono-telemetry font-bold text-[var(--accent-boulder)]">
-                      +{lim.roiGradeGainPer10Pct} IRCRA
-                    </span>
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="h-64 lg:col-span-7">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={roiChartData}
+                    layout="vertical"
+                    margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
+                  >
+                    <CartesianGrid stroke="var(--chart-grid)" strokeDasharray="3 3" />
+                    <XAxis
+                      type="number"
+                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                      unit=" IRCRA"
+                    />
+                    <YAxis
+                      type="category"
+                      dataKey="pillar"
+                      width={140}
+                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: 'var(--bg-surface-elevated)',
+                        borderColor: 'var(--border-strong)',
+                        borderRadius: '0.5rem',
+                        fontSize: '12px',
+                      }}
+                      formatter={(val: number) => [`+${val} IRCRA / 10%`, 'ROI Grade Gain']}
+                    />
+                    <Bar dataKey="roiGradeGainPer10Pct" name="ROI Grade Gain (+IRCRA / 10%)">
+                      {roiChartData.map((entry, idx) => (
+                        <Cell
+                          key={entry.pillar}
+                          fill={idx === 0 ? 'var(--accent-boulder)' : 'var(--accent-lead)'}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="space-y-2 lg:col-span-5">
+                {gapAnalysis.limiters.slice(0, 4).map((lim, idx) => (
+                  <div
+                    key={lim.pillar}
+                    className={`rounded-lg border p-3 text-xs ${
+                      idx === 0
+                        ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {idx === 0 ? '★ Top ROI: ' : ''}
+                        {lim.pillar}
+                      </span>
+                      <span className="font-mono-telemetry font-bold text-[var(--accent-boulder)]">
+                        +{lim.roiGradeGainPer10Pct} IRCRA
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                      {lim.recommendation}
+                    </p>
                   </div>
-                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                    {lim.recommendation}
-                  </p>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
-        </section>
-      )}
+        ) : (
+          <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-5 py-8 text-center space-y-2.5">
+            <p className="text-sm font-semibold text-[var(--text-primary)]">
+              No benchmark tests recorded yet
+            </p>
+            <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+              Add a baseline benchmark in Profile &amp; Safety to unlock your 6-pillar scores and {disciplineLabel.toLowerCase()} highest-ROI grade limiters.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = '#profile';
+                }}
+                className="rounded-lg bg-[var(--accent-lead)] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 cursor-pointer"
+              >
+                Open Profile &amp; Safety
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = '#coach';
+                }}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+              >
+                Ask AI Coach
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

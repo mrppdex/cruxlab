@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnalyticsLabView } from './components/AnalyticsLabView';
 import { AuthDialog } from './components/AuthDialog';
+import { CoachView } from './components/CoachView';
 import { CompetitionPrepView } from './components/CompetitionPrepView';
 import { DashboardView } from './components/DashboardView';
 import { Layout, type AppTabId } from './components/Layout';
@@ -22,6 +23,7 @@ import type { CrossAppContextSummary } from './types/climbing';
 const VALID_TABS: ReadonlySet<AppTabId> = new Set([
   'dashboard',
   'plan',
+  'coach',
   'analytics',
   'profile',
   'competition',
@@ -119,6 +121,24 @@ export default function App() {
     );
   }, [store.athlete, store.sessionLogs, store.readinessLogs, crossSummary]);
 
+  const handleSelectTab = useCallback((tab: AppTabId) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const targetHash = `#${tab}`;
+      if (window.location.hash !== targetHash) {
+        try {
+          window.history.replaceState(null, '', targetHash);
+        } catch {
+          // Ignore history errors in restricted environments
+        }
+      }
+    }
+  }, []);
+
+  const handleRefreshCrossApp = useCallback(async () => {
+    await cloudSync.refreshCrossAppContext();
+  }, []);
+
   const handleOpenAuth = () => {
     setAuthMode('signin');
     setAuthOpen(true);
@@ -128,7 +148,7 @@ export default function App() {
     <>
       <Layout
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         theme={store.theme}
         onToggleTheme={store.toggleTheme}
         gradeScale={store.gradeScale}
@@ -141,13 +161,22 @@ export default function App() {
         {activeTab === 'dashboard' && (
           <DashboardView
             store={store}
-            onNavigate={setActiveTab}
+            onNavigate={handleSelectTab}
             cloudStatus={cloudStatus}
             crossAppContext={crossAppContext}
             onOpenAuth={handleOpenAuth}
           />
         )}
         {activeTab === 'plan' && <PlanStudioView />}
+        {activeTab === 'coach' && (
+          <CoachView
+            crossAppContext={crossAppContext}
+            crossSummary={crossSummary}
+            cloudStatus={cloudStatus}
+            onOpenAuth={handleOpenAuth}
+            onRefreshCrossApp={handleRefreshCrossApp}
+          />
+        )}
         {activeTab === 'analytics' && <AnalyticsLabView />}
         {activeTab === 'profile' && (
           <ProfileSafetyView store={store} crossAppContext={crossAppContext} />

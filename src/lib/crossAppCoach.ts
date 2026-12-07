@@ -54,6 +54,10 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
       delete copy.runtimeConfig.apiKey;
       delete copy.runtimeConfig.token;
     }
+    if (isPlainObject(copy.coachSettings)) {
+      delete copy.coachSettings.apiKey;
+      delete copy.coachSettings.token;
+    }
     return copy;
   };
 
@@ -166,6 +170,20 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
     mergedPlan = planCopy;
   }
 
+  const coachHistMap = new Map<string, any>();
+  const remoteCoachHistory = Array.isArray(remote.coachHistory) ? remote.coachHistory : [];
+  const localCoachHistory = Array.isArray(local.coachHistory) ? local.coachHistory : [];
+  for (const m of [...remoteCoachHistory, ...localCoachHistory]) {
+    if (!isPlainObject(m) || typeof m.content !== 'string') continue;
+    const key = m.id
+      ? String(m.id)
+      : `${m.createdAt ?? m.ts ?? 0}|${m.role ?? 'user'}|${String(m.content || '').slice(0, 48)}`;
+    if (!coachHistMap.has(key)) coachHistMap.set(key, m);
+  }
+  const mergedCoachHistory = [...coachHistMap.values()]
+    .sort((a, b) => toTimestamp(a.createdAt ?? a.ts) - toTimestamp(b.createdAt ?? b.ts))
+    .slice(-60);
+
   const mergedTimestamps: Record<string, number> = {};
   for (const k of new Set([...Object.keys(localTs), ...Object.keys(remoteTs)])) {
     mergedTimestamps[k] = Math.max(toTimestamp(localTs[k]), toTimestamp(remoteTs[k]));
@@ -190,6 +208,13 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
     readinessLogs: mergedReadiness,
     activeGoal: lwwPick(local.activeGoal, lTs('activeGoal'), remote.activeGoal, rTs('activeGoal')),
     activePlan: mergedPlan ?? null,
+    coachSettings: lwwPick(
+      local.coachSettings,
+      lTs('coachSettings'),
+      remote.coachSettings,
+      rTs('coachSettings'),
+    ),
+    coachHistory: mergedCoachHistory,
   };
 }
 

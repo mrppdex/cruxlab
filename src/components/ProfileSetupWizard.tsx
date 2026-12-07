@@ -6,11 +6,13 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Dumbbell,
   Info,
   Ruler,
   ShieldCheck,
   Sparkles,
+  Target,
   TrendingUp,
   User,
   X,
@@ -27,8 +29,10 @@ import type {
   AthleteProfile,
   BenchmarkTest,
   DailyReadiness,
+  Discipline,
   GradeScale,
   LoadDataPoint,
+  TrainingGoal,
 } from '../types/climbing';
 import { TermTooltip } from './TermTooltip';
 
@@ -44,6 +48,32 @@ const WEEKDAY_OPTIONS = [
 
 const DEFAULT_TRAINING_DAYS = [0, 1, 2, 3, 4, 5];
 
+const DISCIPLINE_OPTIONS: {
+  id: Discipline;
+  label: string;
+  badge: string;
+  description: string;
+}[] = [
+  {
+    id: 'boulder',
+    label: 'Boulder Only',
+    badge: 'Boulder',
+    description: 'Bouldering progression — no lead sessions scheduled',
+  },
+  {
+    id: 'lead',
+    label: 'Lead Only',
+    badge: 'Lead',
+    description: 'Sport/Lead progression — route endurance & onsight focus',
+  },
+  {
+    id: 'combined',
+    label: 'Boulder + Lead Combined',
+    badge: 'Combined',
+    description: 'Dual-discipline training',
+  },
+];
+
 const EQUIPMENT_OPTIONS: { id: string; label: string; hint: string }[] = [
   { id: '20mm_hangboard', label: '20mm Hangboard', hint: 'Standard fingerboard edge' },
   { id: '15mm_hangboard', label: '15mm Hangboard', hint: 'Smaller crimp edge' },
@@ -55,36 +85,57 @@ const EQUIPMENT_OPTIONS: { id: string; label: string; hint: string }[] = [
   { id: 'pullup_bar', label: 'Pull-up Bar', hint: 'Pulling strength & core' },
 ];
 
-const INJURY_NOTE_CHIPS = [
+const YOUTH_INJURY_NOTE_CHIPS = [
   'No current pain',
   'Mild A2 pulley sensitivity',
   'Elbow or shoulder tightness',
   'Growth-related joint soreness',
 ] as const;
 
+const ADULT_INJURY_NOTE_CHIPS = [
+  'No current pain',
+  'Mild A2 pulley sensitivity',
+  'Elbow or shoulder tightness',
+  'Finger joint stiffness / tendinopathy',
+] as const;
+
 const WIZARD_STEPS = [
-  { number: 1, title: 'About You & Growth', icon: User },
-  { number: 2, title: 'Climbing Level', icon: TrendingUp },
+  { number: 1, title: 'Biometrics & Age', icon: User },
+  { number: 2, title: 'Discipline & Grades', icon: TrendingUp },
   { number: 3, title: 'Schedule & Gear', icon: Calendar },
   { number: 4, title: 'Strength Baseline', icon: Dumbbell },
-  { number: 5, title: 'Safety & Sync', icon: ShieldCheck },
+  { number: 5, title: 'Review & Launch', icon: ShieldCheck },
 ] as const;
+
+function defaultTargetDateIso(weeks = 12): string {
+  const dt = new Date(Date.now() + weeks * 7 * 24 * 60 * 60 * 1000);
+  return dt.toISOString().slice(0, 10);
+}
+
+export interface WizardCompletionPayload {
+  profile: Omit<AthleteProfile, 'id'>;
+  goalType: TrainingGoal['type'];
+  targetBoulderIrcra?: number;
+  targetLeadIrcra?: number;
+  competitionName?: string;
+  targetDate?: string;
+  optionalBenchmark?: Omit<BenchmarkTest, 'id'>;
+}
 
 export interface ProfileSetupWizardProps {
   athlete: AthleteProfile;
+  activeGoal?: TrainingGoal;
   gradeScale: GradeScale;
   latestBenchmark?: BenchmarkTest;
   loadSeries: LoadDataPoint[];
   latestReadiness?: DailyReadiness;
-  onComplete: (
-    updatedProfile: AthleteProfile,
-    optionalNewBenchmark?: Omit<BenchmarkTest, 'id'>,
-  ) => void;
+  onComplete: (payload: WizardCompletionPayload) => void;
   onCancel: () => void;
 }
 
 export function ProfileSetupWizard({
   athlete,
+  activeGoal,
   gradeScale,
   latestBenchmark,
   loadSeries,
@@ -92,9 +143,14 @@ export function ProfileSetupWizard({
   onComplete,
   onCancel,
 }: ProfileSetupWizardProps) {
+  const initialDiscipline: Discipline =
+    athlete.primaryDiscipline ?? activeGoal?.discipline ?? 'combined';
+  const isDemoAthlete = athlete.id === 'athlete-maya-chen';
+
   const [step, setStep] = useState<number>(1);
   const [draft, setDraft] = useState<AthleteProfile>({
     ...athlete,
+    primaryDiscipline: initialDiscipline,
     preferredTrainingDays:
       athlete.preferredTrainingDays && athlete.preferredTrainingDays.length >= 2
         ? [...athlete.preferredTrainingDays].sort((a, b) => a - b)
@@ -102,6 +158,34 @@ export function ProfileSetupWizard({
     equipmentAccess: [...(athlete.equipmentAccess ?? [])],
   });
   const [showSittingTip, setShowSittingTip] = useState(false);
+
+  const [goalType, setGoalType] = useState<TrainingGoal['type']>(
+    isDemoAthlete ? 'difficulty_grade' : (activeGoal?.type ?? 'difficulty_grade'),
+  );
+  const [targetBoulderIrcra, setTargetBoulderIrcra] = useState<number>(() =>
+    Math.min(
+      32,
+      Math.max(
+        athlete.currentBoulderIrcra + 1,
+        activeGoal?.targetBoulderIrcra ?? athlete.currentBoulderIrcra + 1,
+      ),
+    ),
+  );
+  const [targetLeadIrcra, setTargetLeadIrcra] = useState<number>(() =>
+    Math.min(
+      32,
+      Math.max(
+        athlete.currentLeadIrcra + 1,
+        activeGoal?.targetLeadIrcra ?? athlete.currentLeadIrcra + 1,
+      ),
+    ),
+  );
+  const [competitionName, setCompetitionName] = useState<string>(
+    isDemoAthlete ? '' : (activeGoal?.competitionName ?? ''),
+  );
+  const [targetDate, setTargetDate] = useState<string>(
+    isDemoAthlete ? defaultTargetDateIso(12) : (activeGoal?.targetDate || defaultTargetDateIso(12)),
+  );
 
   const [benchDraft, setBenchDraft] = useState({
     date: new Date().toISOString().slice(0, 10),
@@ -115,6 +199,19 @@ export function ProfileSetupWizard({
     hipMobilityScore: latestBenchmark?.hipMobilityScore ?? 8,
   });
   const [saveBenchmark, setSaveBenchmark] = useState(false);
+
+  const isYouth = draft.age < 19;
+  const isMasters = draft.age >= 35;
+  const primaryDiscipline: Discipline = draft.primaryDiscipline ?? 'combined';
+  const showBoulder = primaryDiscipline === 'boulder' || primaryDiscipline === 'combined';
+  const showLead = primaryDiscipline === 'lead' || primaryDiscipline === 'combined';
+  const ageGroupLabel = isYouth
+    ? 'Youth (<19)'
+    : isMasters
+      ? 'Masters (35+)'
+      : 'Adult (19–34)';
+  const disciplineOption =
+    DISCIPLINE_OPTIONS.find((d) => d.id === primaryDiscipline) ?? DISCIPLINE_OPTIONS[2];
 
   const boulderScale: GradeScale =
     gradeScale === 'v_scale' || gradeScale === 'font' ? gradeScale : 'font';
@@ -155,6 +252,22 @@ export function ProfileSetupWizard({
     (d) => d.short,
   );
 
+  const handleSelectDiscipline = (nextDiscipline: Discipline) => {
+    setDraft((prev) => {
+      let nextEquipment = [...prev.equipmentAccess];
+      if (nextDiscipline === 'boulder') {
+        nextEquipment = nextEquipment.filter((id) => id !== 'lead_wall');
+      } else if (!nextEquipment.includes('lead_wall')) {
+        nextEquipment = [...nextEquipment, 'lead_wall'];
+      }
+      return {
+        ...prev,
+        primaryDiscipline: nextDiscipline,
+        equipmentAccess: nextEquipment,
+      };
+    });
+  };
+
   const toggleTrainingDay = (dayIndex: number) => {
     const isSelected = selectedDays.includes(dayIndex);
     if (isSelected) {
@@ -185,20 +298,26 @@ export function ProfileSetupWizard({
   };
 
   const handleEstimateBenchmarks = () => {
-    const targetIrcra = Math.round((draft.currentBoulderIrcra + draft.currentLeadIrcra) / 2);
+    const targetIrcra =
+      primaryDiscipline === 'boulder'
+        ? draft.currentBoulderIrcra
+        : primaryDiscipline === 'lead'
+          ? draft.currentLeadIrcra
+          : Math.round((draft.currentBoulderIrcra + draft.currentLeadIrcra) / 2);
     const norm = getBenchmarkForIrcra(targetIrcra);
     const bw = Math.max(25, draft.weightKg);
+    const sexMult = draft.sex === 'male' ? 1.1 : 1.0;
 
     setBenchDraft((prev) => ({
       ...prev,
-      maxHang7sKg: Number(((norm.femaleMaxHangPctBw / 100) * bw).toFixed(1)),
-      criticalForceKg: Number(((norm.femaleCfPctBw / 100) * bw).toFixed(1)),
-      rfd200msKgPerSec: Math.round((norm.femaleRfd200PctBw / 100) * bw),
+      maxHang7sKg: Number((((norm.femaleMaxHangPctBw * sexMult) / 100) * bw).toFixed(1)),
+      criticalForceKg: Number((((norm.femaleCfPctBw * sexMult) / 100) * bw).toFixed(1)),
+      rfd200msKgPerSec: Math.round(((norm.femaleRfd200PctBw * sexMult) / 100) * bw),
       pullupMaxAddedKg: Math.max(
         0,
-        Number((((norm.femalePullupPctBw - 100) / 100) * bw).toFixed(1)),
+        Number((((norm.femalePullupPctBw * sexMult - 100) / 100) * bw).toFixed(1)),
       ),
-      wPrimeKgSec: Math.round((norm.femaleWPrimePctBwSec / 100) * bw),
+      wPrimeKgSec: Math.round(((norm.femaleWPrimePctBwSec * sexMult) / 100) * bw),
     }));
     setSaveBenchmark(true);
   };
@@ -229,9 +348,12 @@ export function ProfileSetupWizard({
   };
 
   const handleFinish = () => {
-    const cleanedProfile: AthleteProfile = {
-      ...draft,
+    const { id: _unusedId, ...restDraft } = draft;
+    const cleanedProfile: Omit<AthleteProfile, 'id'> = {
+      ...restDraft,
       name: draft.name.trim() || athlete.name,
+      primaryDiscipline,
+      sittingHeightCm: isYouth ? draft.sittingHeightCm : undefined,
       preferredTrainingDays: selectedDays,
       injuryNotes: draft.injuryNotes.trim(),
     };
@@ -251,7 +373,15 @@ export function ProfileSetupWizard({
         }
       : undefined;
 
-    onComplete(cleanedProfile, optionalBenchmark);
+    onComplete({
+      profile: cleanedProfile,
+      goalType,
+      targetBoulderIrcra: showBoulder ? targetBoulderIrcra : undefined,
+      targetLeadIrcra: showLead ? targetLeadIrcra : undefined,
+      competitionName: goalType === 'competition' ? competitionName.trim() || undefined : undefined,
+      targetDate: targetDate || undefined,
+      optionalBenchmark,
+    });
   };
 
   const phvPhaseLabel =
@@ -268,6 +398,7 @@ export function ProfileSetupWizard({
         ? 'You are ahead of your main growth spurt. We focus on movement skill, open-hand strength, and safe progression with plenty of rest.'
         : 'You are past your peak growth spurt, so your tendons and bones can handle more structured strength work while keeping >=48h finger recovery.';
 
+  const injuryChips = isYouth ? YOUTH_INJURY_NOTE_CHIPS : ADULT_INJURY_NOTE_CHIPS;
   const progressPct = (step / WIZARD_STEPS.length) * 100;
 
   return (
@@ -347,17 +478,28 @@ export function ProfileSetupWizard({
         </nav>
       </div>
 
-      {/* STEP 1: About You & Growth Stage */}
+      {/* STEP 1: Biometrics & Age */}
       {step === 1 && (
         <div className="space-y-4">
           <div className="rounded-xl border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] p-3.5 text-xs text-[var(--text-primary)] leading-relaxed">
-            <strong>Why we ask this:</strong> Age and height let us estimate your{' '}
-            <TermTooltip termId="phv" showIcon>
-              PHV growth stage
-            </TermTooltip>{' '}
-            so we protect developing finger growth plates. Weight is used{' '}
-            <strong>only</strong> to calculate strength-to-bodyweight percentages—never for weight
-            loss.
+            {isYouth ? (
+              <>
+                <strong>Why we ask this:</strong> Age and height let us estimate your{' '}
+                <TermTooltip termId="phv" showIcon>
+                  PHV growth stage
+                </TermTooltip>{' '}
+                so we protect developing finger growth plates. Weight is used{' '}
+                <strong>only</strong> to calculate strength-to-bodyweight percentages—never for
+                weight loss.
+              </>
+            ) : (
+              <>
+                <strong>Why we ask this:</strong> Age calibrates your{' '}
+                <strong>{ageGroupLabel}</strong> tendon recovery spacing and warm-up progression
+                with zero growth-plate restrictions. Weight is used <strong>only</strong> to
+                calculate strength-to-bodyweight percentages—never for weight loss.
+              </>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -384,7 +526,7 @@ export function ProfileSetupWizard({
                   htmlFor="wiz-sex"
                   className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
                 >
-                  Sex (for PHV growth formula)
+                  {isYouth ? 'Sex (for PHV growth formula)' : 'Sex (for norms & REDs)'}
                 </label>
                 <select
                   id="wiz-sex"
@@ -404,14 +546,14 @@ export function ProfileSetupWizard({
                   htmlFor="wiz-age"
                   className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
                 >
-                  Age (years)
+                  Age (years, 8–85)
                 </label>
                 <input
                   id="wiz-age"
                   type="number"
-                  step="0.1"
+                  step="0.5"
                   min={8}
-                  max={75}
+                  max={85}
                   value={draft.age}
                   onChange={(e) => setDraft({ ...draft, age: Number(e.target.value) })}
                   className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
@@ -456,41 +598,43 @@ export function ProfileSetupWizard({
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label
-                    htmlFor="wiz-sitting"
-                    className="block text-xs font-medium text-[var(--text-secondary)]"
-                  >
-                    Sitting Height (cm, optional)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowSittingTip((v) => !v)}
-                    className="text-[11px] font-semibold text-[var(--accent-lead)] hover:underline cursor-pointer"
-                  >
-                    {showSittingTip ? 'Hide tip' : 'How to measure sitting height'}
-                  </button>
+              {isYouth && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="wiz-sitting"
+                      className="block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Sitting Height (cm, optional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowSittingTip((v) => !v)}
+                      className="text-[11px] font-semibold text-[var(--accent-lead)] hover:underline cursor-pointer"
+                    >
+                      {showSittingTip ? 'Hide tip' : 'How to measure sitting height'}
+                    </button>
+                  </div>
+                  <input
+                    id="wiz-sitting"
+                    type="number"
+                    step="0.5"
+                    min={50}
+                    max={120}
+                    value={draft.sittingHeightCm ?? ''}
+                    placeholder="Optional (improves PHV accuracy)"
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        sittingHeightCm: e.target.value ? Number(e.target.value) : undefined,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
+                  />
                 </div>
-                <input
-                  id="wiz-sitting"
-                  type="number"
-                  step="0.5"
-                  min={50}
-                  max={120}
-                  value={draft.sittingHeightCm ?? ''}
-                  placeholder="Optional (improves PHV accuracy)"
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      sittingHeightCm: e.target.value ? Number(e.target.value) : undefined,
-                    })
-                  }
-                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
-                />
-              </div>
+              )}
 
-              {showSittingTip && (
+              {isYouth && showSittingTip && (
                 <div className="sm:col-span-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3 text-xs text-[var(--text-secondary)] leading-relaxed">
                   <strong>How to measure sitting height:</strong> Sit upright on a flat chair or
                   box with your back and hips flat against a wall, feet resting on the floor. Have
@@ -499,113 +643,394 @@ export function ProfileSetupWizard({
               )}
             </div>
 
-            {/* Live PHV Preview Card */}
-            <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Ruler className="h-4 w-4 text-[var(--accent-boulder)]" aria-hidden="true" />
-                <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                  Live <TermTooltip termId="phv">PHV</TermTooltip> Growth Preview
-                </h3>
-              </div>
+            {/* Right Card: Live PHV Preview (Youth) OR Adult/Masters Tendon & Recovery Profile */}
+            {isYouth ? (
+              <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Ruler className="h-4 w-4 text-[var(--accent-boulder)]" aria-hidden="true" />
+                  <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                    Live <TermTooltip termId="phv">PHV</TermTooltip> Growth Preview
+                  </h3>
+                </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-                  <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                    <TermTooltip termId="maturity_offset">Maturity Offset</TermTooltip>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      <TermTooltip termId="maturity_offset">Maturity Offset</TermTooltip>
+                    </div>
+                    <div className="font-mono-telemetry text-lg font-bold text-[var(--text-primary)]">
+                      {maturityOffset >= 0 ? '+' : ''}
+                      {maturityOffset.toFixed(2)} yrs
+                    </div>
                   </div>
-                  <div className="font-mono-telemetry text-lg font-bold text-[var(--text-primary)]">
-                    {maturityOffset >= 0 ? '+' : ''}
-                    {maturityOffset.toFixed(2)} yrs
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      <TermTooltip termId="epiphyseal_risk">Growth-Plate Risk</TermTooltip>
+                    </div>
+                    <div
+                      className={`font-mono-telemetry text-sm font-bold uppercase mt-1 ${
+                        safety.epiphysealRiskLevel === 'high'
+                          ? 'text-[var(--accent-risk)]'
+                          : safety.epiphysealRiskLevel === 'moderate'
+                            ? 'text-[var(--accent-warning)]'
+                            : 'text-[var(--accent-optimal)]'
+                      }`}
+                    >
+                      {safety.epiphysealRiskLevel}
+                    </div>
                   </div>
                 </div>
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-                  <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                    <TermTooltip termId="epiphyseal_risk">Growth-Plate Risk</TermTooltip>
+
+                <div className="text-xs font-semibold text-[var(--accent-lead)]">
+                  {phvPhaseLabel}
+                </div>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {phvTeenSummary}
+                </p>
+              </div>
+            ) : (
+              <div className="lg:col-span-5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[var(--accent-optimal)]" aria-hidden="true" />
+                  <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                    {isMasters
+                      ? 'Masters Tendon & Recovery Profile'
+                      : 'Adult Tendon & Recovery Profile'}
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">Age Group</div>
+                    <div className="font-mono-telemetry text-sm font-bold text-[var(--accent-lead)] mt-0.5">
+                      {ageGroupLabel}
+                    </div>
                   </div>
-                  <div
-                    className={`font-mono-telemetry text-sm font-bold uppercase mt-1 ${
-                      safety.epiphysealRiskLevel === 'high'
-                        ? 'text-[var(--accent-risk)]'
-                        : safety.epiphysealRiskLevel === 'moderate'
-                          ? 'text-[var(--accent-warning)]'
-                          : 'text-[var(--accent-optimal)]'
-                    }`}
-                  >
-                    {safety.epiphysealRiskLevel}
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                    <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                      Finger Tendon Spacing
+                    </div>
+                    <div className="font-mono-telemetry text-sm font-bold text-[var(--accent-optimal)] mt-0.5">
+                      {isMasters ? '48–72h' : '≥48h'}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="text-xs font-semibold text-[var(--accent-lead)]">
-                {phvPhaseLabel}
+                <ul className="space-y-1.5 text-xs text-[var(--text-secondary)] leading-relaxed list-disc pl-4">
+                  <li>
+                    <strong className="text-[var(--text-primary)]">Zero growth-plate blocks:</strong>{' '}
+                    Full access to structured adult finger-strength and power progressions.
+                  </li>
+                  <li>
+                    <strong className="text-[var(--text-primary)]">Warm-up &amp; tendon care:</strong>{' '}
+                    {isMasters
+                      ? '15–20 min progressive finger warm-up, 48–72h between max finger sessions, and tendon collagen longevity bias.'
+                      : '10–15 min progressive finger warm-up and ≥48h spacing between maximal finger sessions to protect A2/A4 pulleys.'}
+                  </li>
+                  {(draft.sex === 'female' || draft.trainingHoursPerWeek >= 14) && (
+                    <li>
+                      <strong className="text-[var(--text-primary)]">
+                        IOC 2023 <TermTooltip termId="reds">REDs</TermTooltip> active:
+                      </strong>{' '}
+                      Zero weight-loss or caloric-deficit prescriptions; fueling prioritized around
+                      high-intensity sessions.
+                    </li>
+                  )}
+                </ul>
               </div>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {phvTeenSummary}
-              </p>
-            </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* STEP 2: Your Climbing Level */}
+      {/* STEP 2: Discipline & Grades */}
       {step === 2 && (
         <div className="space-y-4">
+          {/* Primary Discipline Selector */}
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <Compass className="h-3.5 w-3.5 text-[var(--accent-lead)]" aria-hidden="true" />
+              <span>Primary Discipline</span>
+            </div>
+            <div
+              className="grid grid-cols-1 sm:grid-cols-3 gap-2.5"
+              role="radiogroup"
+              aria-label="Primary climbing discipline"
+            >
+              {DISCIPLINE_OPTIONS.map((opt) => {
+                const active = primaryDiscipline === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => handleSelectDiscipline(opt.id)}
+                    className={`rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[var(--accent-lead)] bg-[var(--accent-lead-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[var(--text-primary)]">
+                        {opt.label}
+                      </span>
+                      {active && (
+                        <Check
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--accent-lead)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-secondary)] mt-1 leading-snug">
+                      {opt.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Compact Goal Target Selector */}
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                <Target className="h-3.5 w-3.5 text-[var(--accent-boulder)]" aria-hidden="true" />
+                <span>Goal Focus &amp; Target Grade</span>
+              </div>
+              <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setGoalType('difficulty_grade')}
+                  aria-pressed={goalType === 'difficulty_grade'}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    goalType === 'difficulty_grade'
+                      ? 'bg-[var(--accent-lead)] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Grade Progression
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGoalType('competition')}
+                  aria-pressed={goalType === 'competition'}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                    goalType === 'competition'
+                      ? 'bg-[var(--accent-lead)] text-white'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Competition Prep
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {showBoulder && (
+                <div>
+                  <label
+                    htmlFor="wiz-target-boulder"
+                    className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    Target Boulder Grade
+                  </label>
+                  <select
+                    id="wiz-target-boulder"
+                    value={targetBoulderIrcra}
+                    onChange={(e) => setTargetBoulderIrcra(Number(e.target.value))}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, boulderScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {showLead && (
+                <div>
+                  <label
+                    htmlFor="wiz-target-lead"
+                    className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    Target Lead Grade
+                  </label>
+                  <select
+                    id="wiz-target-lead"
+                    value={targetLeadIrcra}
+                    onChange={(e) => setTargetLeadIrcra(Number(e.target.value))}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, leadScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {goalType === 'competition' && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="wiz-comp-name"
+                      className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                    >
+                      Competition Name
+                    </label>
+                    <input
+                      id="wiz-comp-name"
+                      type="text"
+                      value={competitionName}
+                      onChange={(e) => setCompetitionName(e.target.value)}
+                      placeholder="e.g. Regional Boulder Open"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="wiz-target-date"
+                      className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1"
+                    >
+                      Target Date
+                    </label>
+                    <input
+                      id="wiz-target-date"
+                      type="date"
+                      value={targetDate}
+                      onChange={(e) => setTargetDate(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
           <div className="rounded-xl border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] p-3.5 text-xs text-[var(--text-primary)] leading-relaxed">
             <strong>Redpoint vs. Flash/Onsight:</strong> Your{' '}
             <TermTooltip termId="flash_onsight_rp" showIcon>
               Redpoint
             </TermTooltip>{' '}
             is the hardest grade you&apos;ve climbed after working the moves. Your{' '}
-            <strong>Flash / Onsight</strong> is what you can climb on your very first try. Comparing
-            the two helps us balance strength vs. route-reading skill!
+            <strong>{primaryDiscipline === 'boulder' ? 'Flash' : primaryDiscipline === 'lead' ? 'Onsight' : 'Flash / Onsight'}</strong>{' '}
+            is what you can climb on your very first try. Comparing the two helps us balance
+            strength vs. route-reading skill.
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            <div>
-              <label
-                htmlFor="wiz-boulder-rp"
-                className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
-              >
-                Hardest Indoor Boulder (Redpoint)
-              </label>
-              <select
-                id="wiz-boulder-rp"
-                value={draft.currentBoulderIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, currentBoulderIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
-              >
-                {IRCRA_GRADE_TABLE.map((g) => (
-                  <option key={g.ircra} value={g.ircra}>
-                    {ircraToGradeLabel(g.ircra, boulderScale)} (IRCRA {g.ircra})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {showBoulder && (
+              <>
+                <div>
+                  <label
+                    htmlFor="wiz-boulder-rp"
+                    className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    Hardest Indoor Boulder (Redpoint)
+                  </label>
+                  <select
+                    id="wiz-boulder-rp"
+                    value={draft.currentBoulderIrcra}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value);
+                      setDraft({ ...draft, currentBoulderIrcra: nextVal });
+                      if (targetBoulderIrcra <= nextVal) {
+                        setTargetBoulderIrcra(Math.min(32, nextVal + 1));
+                      }
+                    }}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, boulderScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            <div>
-              <label
-                htmlFor="wiz-boulder-flash"
-                className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
-              >
-                First-Try Indoor Boulder (Flash)
-              </label>
-              <select
-                id="wiz-boulder-flash"
-                value={draft.flashBoulderIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, flashBoulderIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
-              >
-                {IRCRA_GRADE_TABLE.map((g) => (
-                  <option key={g.ircra} value={g.ircra}>
-                    {ircraToGradeLabel(g.ircra, boulderScale)} (IRCRA {g.ircra})
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div>
+                  <label
+                    htmlFor="wiz-boulder-flash"
+                    className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    First-Try Indoor Boulder (Flash)
+                  </label>
+                  <select
+                    id="wiz-boulder-flash"
+                    value={draft.flashBoulderIrcra}
+                    onChange={(e) =>
+                      setDraft({ ...draft, flashBoulderIrcra: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, boulderScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
+
+            {showLead && (
+              <>
+                <div>
+                  <label
+                    htmlFor="wiz-lead-rp"
+                    className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    Hardest Indoor Lead Route (Redpoint)
+                  </label>
+                  <select
+                    id="wiz-lead-rp"
+                    value={draft.currentLeadIrcra}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value);
+                      setDraft({ ...draft, currentLeadIrcra: nextVal });
+                      if (targetLeadIrcra <= nextVal) {
+                        setTargetLeadIrcra(Math.min(32, nextVal + 1));
+                      }
+                    }}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, leadScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="wiz-lead-os"
+                    className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
+                  >
+                    First-Try Indoor Lead Route (Onsight)
+                  </label>
+                  <select
+                    id="wiz-lead-os"
+                    value={draft.onsightLeadIrcra}
+                    onChange={(e) =>
+                      setDraft({ ...draft, onsightLeadIrcra: Number(e.target.value) })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
+                  >
+                    {IRCRA_GRADE_TABLE.map((g) => (
+                      <option key={g.ircra} value={g.ircra}>
+                        {ircraToGradeLabel(g.ircra, leadScale)} (IRCRA {g.ircra})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
 
             <div>
               <label
@@ -619,65 +1044,21 @@ export function ProfileSetupWizard({
                 type="number"
                 step="0.5"
                 min={0}
-                max={50}
+                max={60}
                 value={draft.yearsClimbing}
                 onChange={(e) => setDraft({ ...draft, yearsClimbing: Number(e.target.value) })}
                 className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
               />
-            </div>
-
-            <div>
-              <label
-                htmlFor="wiz-lead-rp"
-                className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
-              >
-                Hardest Indoor Lead Route (Redpoint)
-              </label>
-              <select
-                id="wiz-lead-rp"
-                value={draft.currentLeadIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, currentLeadIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
-              >
-                {IRCRA_GRADE_TABLE.map((g) => (
-                  <option key={g.ircra} value={g.ircra}>
-                    {ircraToGradeLabel(g.ircra, leadScale)} (IRCRA {g.ircra})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label
-                htmlFor="wiz-lead-os"
-                className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
-              >
-                First-Try Indoor Lead Route (Onsight)
-              </label>
-              <select
-                id="wiz-lead-os"
-                value={draft.onsightLeadIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, onsightLeadIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry text-[var(--text-primary)]"
-              >
-                {IRCRA_GRADE_TABLE.map((g) => (
-                  <option key={g.ircra} value={g.ircra}>
-                    {ircraToGradeLabel(g.ircra, leadScale)} (IRCRA {g.ircra})
-                  </option>
-                ))}
-              </select>
             </div>
           </div>
 
           {/* Live Flash vs Redpoint Feedback */}
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 text-xs space-y-1">
             <div className="font-semibold text-[var(--text-primary)]">
-              Flash vs. Redpoint Check (<TermTooltip termId="ircra">IRCRA</TermTooltip> gap: Boulder{' '}
-              {flashAnalysis.boulderDeltaIrcra}, Lead {flashAnalysis.leadDeltaIrcra})
+              Flash vs. Redpoint Check (<TermTooltip termId="ircra">IRCRA</TermTooltip> gap:{' '}
+              {showBoulder && `Boulder ${flashAnalysis.boulderDeltaIrcra}`}
+              {showBoulder && showLead && ', '}
+              {showLead && `Lead ${flashAnalysis.leadDeltaIrcra}`})
             </div>
             <p className="text-[var(--text-secondary)] leading-relaxed">{flashAnalysis.summary}</p>
           </div>
@@ -690,7 +1071,8 @@ export function ProfileSetupWizard({
           <div className="rounded-xl border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] p-3.5 text-xs text-[var(--text-primary)] leading-relaxed">
             <strong>Smart Finger-Safe Scheduling:</strong> Pick the days you actually climb. Your
             Training Plan automatically matches these days and spaces hard finger sessions at least{' '}
-            <strong>48 hours apart</strong> so tendons recover stronger.
+            <strong>{isMasters ? '48–72 hours apart' : '48 hours apart'}</strong> so tendons
+            recover stronger.
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -812,8 +1194,9 @@ export function ProfileSetupWizard({
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] p-3.5">
             <div className="text-xs text-[var(--text-primary)] leading-relaxed">
               <strong>Don&apos;t have force-gauge or hangboard test numbers yet?</strong> No worries!
-              Click the estimator button to fill realistic starting numbers from your grades and body
-              weight, then tweak anything you already know.
+              Click the estimator button to fill realistic starting numbers from your{' '}
+              <strong>{disciplineOption.label}</strong> grade, sex, and body weight, then tweak
+              anything you already know.
             </div>
             <button
               type="button"
@@ -997,12 +1380,12 @@ export function ProfileSetupWizard({
               onChange={(e) => setSaveBenchmark(e.target.checked)}
               className="h-4 w-4 rounded accent-[var(--accent-optimal)]"
             />
-            <span>Save these numbers as a new Benchmark Test</span>
+            <span>Save these numbers as my starting Benchmark Test</span>
           </label>
         </div>
       )}
 
-      {/* STEP 5: Injury History, Safety Check & Apply */}
+      {/* STEP 5: Review & Launch */}
       {step === 5 && (
         <div className="space-y-4">
           <div className="space-y-2">
@@ -1011,7 +1394,7 @@ export function ProfileSetupWizard({
               <TermTooltip termId="a2_pulley">A2 Pulley</TermTooltip>)
             </div>
             <div className="flex flex-wrap gap-2">
-              {INJURY_NOTE_CHIPS.map((chip) => (
+              {injuryChips.map((chip) => (
                 <button
                   key={chip}
                   type="button"
@@ -1027,7 +1410,11 @@ export function ProfileSetupWizard({
               type="text"
               value={draft.injuryNotes}
               onChange={(e) => setDraft({ ...draft, injuryNotes: e.target.value })}
-              placeholder="Any finger, elbow, shoulder, or growth-plate notes..."
+              placeholder={
+                isYouth
+                  ? 'Any finger, elbow, shoulder, or growth-plate notes...'
+                  : 'Any finger pulley, elbow, shoulder, or tendon notes...'
+              }
               aria-label="Injury and joint history notes"
               className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm text-[var(--text-primary)]"
             />
@@ -1035,37 +1422,53 @@ export function ProfileSetupWizard({
 
           {/* Review Summary */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1">
-              <div className="text-[10px] font-mono-telemetry uppercase text-[var(--text-muted)]">
-                Athlete &amp; PHV Stage
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-mono-telemetry uppercase text-[var(--text-muted)]">
+                  {isYouth ? 'Athlete & PHV Stage' : 'Athlete & Recovery Profile'}
+                </span>
+                <span className="rounded-md border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] px-2 py-0.5 text-[10px] font-mono-telemetry font-semibold uppercase text-[var(--accent-boulder)]">
+                  {disciplineOption.label}
+                </span>
               </div>
               <div className="text-sm font-bold text-[var(--text-primary)]">
                 {draft.name || 'Athlete'} · Age {draft.age}
               </div>
               <div className="text-xs text-[var(--accent-lead)] font-semibold">
-                {phvPhaseLabel} ({maturityOffset >= 0 ? '+' : ''}
-                {maturityOffset.toFixed(2)}y)
+                {isYouth
+                  ? `${phvPhaseLabel} (${maturityOffset >= 0 ? '+' : ''}${maturityOffset.toFixed(2)}y)`
+                  : `${ageGroupLabel} · ${isMasters ? '48–72h' : '≥48h'} tendon spacing`}
               </div>
             </div>
 
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1">
               <div className="text-[10px] font-mono-telemetry uppercase text-[var(--text-muted)]">
-                Current Grades
+                Grades &amp; Target ({goalType === 'competition' ? 'Competition' : 'Grade Goal'})
               </div>
-              <div className="text-xs text-[var(--text-primary)]">
-                Boulder:{' '}
-                <strong className="font-mono-telemetry">
-                  {ircraToGradeLabel(draft.currentBoulderIrcra, boulderScale)}
-                </strong>{' '}
-                (Flash {ircraToGradeLabel(draft.flashBoulderIrcra, boulderScale)})
-              </div>
-              <div className="text-xs text-[var(--text-primary)]">
-                Lead:{' '}
-                <strong className="font-mono-telemetry">
-                  {ircraToGradeLabel(draft.currentLeadIrcra, leadScale)}
-                </strong>{' '}
-                (Onsight {ircraToGradeLabel(draft.onsightLeadIrcra, leadScale)})
-              </div>
+              {showBoulder && (
+                <div className="text-xs text-[var(--text-primary)]">
+                  Boulder:{' '}
+                  <strong className="font-mono-telemetry">
+                    {ircraToGradeLabel(draft.currentBoulderIrcra, boulderScale)}
+                  </strong>{' '}
+                  (Flash {ircraToGradeLabel(draft.flashBoulderIrcra, boulderScale)}) →{' '}
+                  <strong className="font-mono-telemetry text-[var(--accent-boulder)]">
+                    {ircraToGradeLabel(targetBoulderIrcra, boulderScale)}
+                  </strong>
+                </div>
+              )}
+              {showLead && (
+                <div className="text-xs text-[var(--text-primary)]">
+                  Lead:{' '}
+                  <strong className="font-mono-telemetry">
+                    {ircraToGradeLabel(draft.currentLeadIrcra, leadScale)}
+                  </strong>{' '}
+                  (Onsight {ircraToGradeLabel(draft.onsightLeadIrcra, leadScale)}) →{' '}
+                  <strong className="font-mono-telemetry text-[var(--accent-lead)]">
+                    {ircraToGradeLabel(targetLeadIrcra, leadScale)}
+                  </strong>
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1">
@@ -1082,10 +1485,16 @@ export function ProfileSetupWizard({
             </div>
           </div>
 
-          {/* Live Active Youth & REDs Safety Guardrails */}
+          {/* Live Active Safety Guardrails */}
           <div className="space-y-2">
             <div className="text-xs font-semibold text-[var(--text-primary)]">
-              Active Youth &amp; <TermTooltip termId="reds">REDs</TermTooltip> Safety Guardrails
+              {isYouth ? (
+                <>
+                  Active Youth &amp; <TermTooltip termId="reds">REDs</TermTooltip> Safety Guardrails
+                </>
+              ) : (
+                'Active Safety Guardrails'
+              )}
             </div>
             <div className="space-y-2">
               {safety.activeRules.map((rule) => {
@@ -1118,6 +1527,19 @@ export function ProfileSetupWizard({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Starting Fresh Callout */}
+          <div className="rounded-xl border-2 border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] p-3.5 flex items-start gap-2.5 text-xs text-[var(--text-primary)] leading-relaxed">
+            <AlertTriangle
+              className="h-4 w-4 shrink-0 mt-0.5 text-[var(--accent-warning)]"
+              aria-hidden="true"
+            />
+            <div>
+              <strong>Starting Fresh:</strong> Completing setup erases all Maya Chen demo session
+              logs, readiness check-ins, and demo benchmarks, and builds your personal training
+              plan.
             </div>
           </div>
         </div>
@@ -1160,7 +1582,7 @@ export function ProfileSetupWizard({
             className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent-optimal)] px-4 py-2 text-xs font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer"
           >
             <Check className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Finish &amp; Sync Profile + Training Plan</span>
+            <span>Finish &amp; Launch Personal Plan</span>
           </button>
         )}
       </div>

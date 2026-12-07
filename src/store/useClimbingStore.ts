@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { CoachMessage, CoachModelId, CoachSettings } from '../coach/types';
 import {
   DEMO_ATHLETE,
   DEMO_BENCHMARKS,
@@ -21,6 +22,7 @@ import type {
   BenchmarkTest,
   ClimbingStoreState,
   DailyReadiness,
+  Discipline,
   GradeScale,
   SessionLog,
   ThemeMode,
@@ -31,6 +33,90 @@ import type {
 const STORAGE_KEY = 'cruxlab_climbing_store_v1';
 const CURRENT_PLAN_COPY_VERSION = 2;
 const DEFAULT_TRAINING_DAYS: number[] = [0, 1, 2, 3, 4, 5];
+const COACH_HISTORY_MAX = 60;
+const VALID_COACH_MODELS: ReadonlySet<CoachModelId> = new Set([
+  'deepseek-chat',
+  'deepseek-reasoner',
+  'deepseek-flash',
+  'deepseek-v4-pro',
+  'custom',
+]);
+const DEFAULT_COACH_SETTINGS: CoachSettings = { model: 'deepseek-chat' };
+
+function normalizeDiscipline(raw: unknown, fallback: Discipline = 'combined'): Discipline {
+  if (raw === 'boulder' || raw === 'lead' || raw === 'combined') {
+    return raw;
+  }
+  return fallback;
+}
+
+/**
+ * Normalizes CoachSettings and strictly strips any accidental secrets (apiKey/token).
+ */
+function sanitizeCoachSettings(raw: unknown): CoachSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_COACH_SETTINGS };
+  }
+  const src = raw as Record<string, unknown>;
+  const rawModel = typeof src.model === 'string' ? (src.model.trim() as CoachModelId) : 'deepseek-chat';
+  const model: CoachModelId = VALID_COACH_MODELS.has(rawModel) ? rawModel : 'deepseek-chat';
+  const customModel =
+    typeof src.customModel === 'string' && src.customModel.trim().length > 0
+      ? src.customModel.trim()
+      : undefined;
+  const baseUrl =
+    typeof src.baseUrl === 'string' && src.baseUrl.trim().length > 0
+      ? src.baseUrl.trim().replace(/\/+$/, '')
+      : undefined;
+
+  return {
+    model,
+    ...(customModel ? { customModel } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+  };
+}
+
+function sanitizeCoachHistory(raw: unknown): CoachMessage[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: CoachMessage[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const role = rec.role === 'user' || rec.role === 'assistant' ? rec.role : null;
+    if (!role || typeof rec.content !== 'string') continue;
+    const createdAt =
+      typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
+        ? rec.createdAt
+        : Date.now();
+    const id =
+      typeof rec.id === 'string' && rec.id.trim().length > 0
+        ? rec.id
+        : `coach-msg-${createdAt}-${i}`;
+    const msg: CoachMessage = {
+      id,
+      role,
+      content: rec.content,
+      createdAt,
+    };
+    if (Array.isArray(rec.skills)) {
+      msg.skills = rec.skills.filter((s): s is string => typeof s === 'string');
+    }
+    if (Array.isArray(rec.toolTrace)) {
+      msg.toolTrace = rec.toolTrace as CoachMessage['toolTrace'];
+    }
+    if (rec.mode === 'deepseek' || rec.mode === 'local_fallback') {
+      msg.mode = rec.mode;
+    }
+    cleaned.push(msg);
+  }
+  return cleaned.slice(-COACH_HISTORY_MAX);
+}
+
+function addWeeksIso(baseMs: number, weeks: number): string {
+  const dt = new Date(baseMs + weeks * 7 * 24 * 60 * 60 * 1000);
+  return dt.toISOString().slice(0, 10);
+}
 
 function normalizePreferredTrainingDays(
   days: unknown,
@@ -61,6 +147,17 @@ function hasValidPreferredDays(days: unknown): days is number[] {
   return unique.size >= 2 && unique.size <= 6;
 }
 
+export interface CompleteWizardSetupPayload {
+  profile: Omit<AthleteProfile, 'id'>;
+  goalType?: TrainingGoal['type'];
+  targetBoulderIrcra?: number;
+  targetLeadIrcra?: number;
+  competitionName?: string;
+  targetDate?: string;
+  optionalBenchmark?: Omit<BenchmarkTest, 'id'>;
+  clearDemoData?: boolean;
+}
+
 export interface PersistedData {
   planCopyVersion?: number;
   updatedAt?: number;
@@ -75,12 +172,20 @@ export interface PersistedData {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
+  coachSettings: CoachSettings;
+  coachHistory: CoachMessage[];
 }
 
 export interface ExtendedClimbingStoreState extends ClimbingStoreState {
   athletes: AthleteProfile[];
+  coachSettings: CoachSettings;
+  coachHistory: CoachMessage[];
   addAthlete: (profile: Omit<AthleteProfile, 'id'>) => void;
   switchAthlete: (athleteId: string) => void;
+  updateCoachSettings: (patch: Partial<CoachSettings>) => void;
+  appendCoachMessages: (messages: CoachMessage[]) => void;
+  clearCoachHistory: () => void;
+  completeWizardSetup: (payload: CompleteWizardSetupPayload) => void;
   exportStateJson: () => string;
   importStateJson: (json: string) => boolean;
 }
@@ -108,11 +213,14 @@ function buildInitialPlan(
 }
 
 function createDemoData(): PersistedData {
-  const athlete = { ...DEMO_ATHLETE };
+  const activeGoal = { ...DEMO_GOAL };
+  const athlete: AthleteProfile = {
+    ...DEMO_ATHLETE,
+    primaryDiscipline: DEMO_ATHLETE.primaryDiscipline ?? activeGoal.discipline ?? 'combined',
+  };
   const benchmarks = [...DEMO_BENCHMARKS];
   const sessionLogs = [...DEMO_SESSION_LOGS];
   const readinessLogs = [...DEMO_READINESS_LOGS];
-  const activeGoal = { ...DEMO_GOAL };
   const activePlan = buildInitialPlan(
     athlete,
     benchmarks,
@@ -135,6 +243,8 @@ function createDemoData(): PersistedData {
     readinessLogs,
     activeGoal,
     activePlan,
+    coachSettings: { ...DEFAULT_COACH_SETTINGS },
+    coachHistory: [],
   };
 }
 
@@ -160,9 +270,12 @@ function migratePersistedData(
 
   const athleteMissingDays = !hasValidPreferredDays(parsed.athlete.preferredTrainingDays);
   const goalMissingDays = !hasValidPreferredDays(parsed.activeGoal.preferredTrainingDays);
+  const goalDiscipline = normalizeDiscipline(parsed.activeGoal.discipline, 'combined');
+  const athleteDiscipline = normalizeDiscipline(parsed.athlete.primaryDiscipline, goalDiscipline);
 
   const athlete: AthleteProfile = {
     ...parsed.athlete,
+    primaryDiscipline: athleteDiscipline,
     preferredTrainingDays: athleteMissingDays
       ? [...DEFAULT_TRAINING_DAYS]
       : normalizePreferredTrainingDays(parsed.athlete.preferredTrainingDays),
@@ -174,6 +287,10 @@ function migratePersistedData(
       : [athlete];
   const athletes: AthleteProfile[] = athletesSource.map((a) => ({
     ...a,
+    primaryDiscipline:
+      a.id === athlete.id
+        ? athlete.primaryDiscipline
+        : normalizeDiscipline(a.primaryDiscipline, 'combined'),
     preferredTrainingDays:
       a.id === athlete.id
         ? athlete.preferredTrainingDays
@@ -188,6 +305,7 @@ function migratePersistedData(
 
   const activeGoal: TrainingGoal = {
     ...parsed.activeGoal,
+    discipline: goalDiscipline,
     preferredTrainingDays: normalizedGoalDays,
     sessionsPerWeek: goalMissingDays
       ? DEFAULT_TRAINING_DAYS.length
@@ -214,6 +332,9 @@ function migratePersistedData(
   const planDayCountMismatch =
     Boolean(parsed.activePlan?.weeks?.[0]) &&
     parsed.activePlan!.weeks[0].sessions.length !== activeGoal.sessionsPerWeek;
+  const planDisciplineMismatch =
+    Boolean(parsed.activePlan?.goal?.discipline) &&
+    parsed.activePlan!.goal.discipline !== activeGoal.discipline;
 
   const shouldRebuildPlan =
     !parsed.activePlan ||
@@ -221,11 +342,15 @@ function migratePersistedData(
     athleteMissingDays ||
     goalMissingDays ||
     planMissingDays ||
-    planDayCountMismatch;
+    planDayCountMismatch ||
+    planDisciplineMismatch;
 
   const activePlan = shouldRebuildPlan
     ? buildInitialPlan(athlete, benchmarks, sessionLogs, readinessLogs, activeGoal)
     : parsed.activePlan!;
+
+  const coachSettings = sanitizeCoachSettings(parsed.coachSettings);
+  const coachHistory = sanitizeCoachHistory(parsed.coachHistory);
 
   return {
     planCopyVersion: CURRENT_PLAN_COPY_VERSION,
@@ -244,6 +369,8 @@ function migratePersistedData(
     readinessLogs,
     activeGoal,
     activePlan,
+    coachSettings,
+    coachHistory,
   };
 }
 
@@ -365,22 +492,39 @@ const actions = {
       const normalizedDays = hasDaysPatch
         ? normalizePreferredTrainingDays(patch.preferredTrainingDays, prev.athlete.preferredTrainingDays)
         : prev.athlete.preferredTrainingDays;
+      const nextPrimaryDiscipline =
+        patch.primaryDiscipline !== undefined
+          ? normalizeDiscipline(
+              patch.primaryDiscipline,
+              prev.athlete.primaryDiscipline ?? prev.activeGoal.discipline ?? 'combined',
+            )
+          : prev.athlete.primaryDiscipline ?? prev.activeGoal.discipline ?? 'combined';
+      const disciplineChanged =
+        patch.primaryDiscipline !== undefined &&
+        nextPrimaryDiscipline !== prev.activeGoal.discipline;
+
       const updated: AthleteProfile = {
         ...prev.athlete,
         ...patch,
+        primaryDiscipline: nextPrimaryDiscipline,
         preferredTrainingDays: normalizedDays,
         updatedAt: now,
       };
       const athletes = prev.athletes.map((a) => (a.id === updated.id ? updated : a));
 
-      if (!hasDaysPatch) {
+      if (!hasDaysPatch && !disciplineChanged) {
         return { ...prev, athlete: updated, athletes, ...stampSections(prev, ['athlete'], now) };
       }
 
       const nextGoal: TrainingGoal = {
         ...prev.activeGoal,
-        preferredTrainingDays: normalizedDays,
-        sessionsPerWeek: normalizedDays.length,
+        ...(disciplineChanged ? { discipline: nextPrimaryDiscipline } : {}),
+        ...(hasDaysPatch
+          ? {
+              preferredTrainingDays: normalizedDays,
+              sessionsPerWeek: normalizedDays.length,
+            }
+          : {}),
       };
       const nextPlan = buildInitialPlan(
         updated,
@@ -402,9 +546,12 @@ const actions = {
 
   addAthlete(profile: Omit<AthleteProfile, 'id'>): void {
     const now = Date.now();
+    const normalizedDays = normalizePreferredTrainingDays(profile.preferredTrainingDays);
     const newAthlete: AthleteProfile = {
       ...profile,
       id: `athlete-${now}`,
+      preferredTrainingDays: normalizedDays,
+      primaryDiscipline: normalizeDiscipline(profile.primaryDiscipline, 'combined'),
       updatedAt: now,
     };
     setData((prev) => ({
@@ -420,6 +567,158 @@ const actions = {
       const found = prev.athletes.find((a) => a.id === athleteId);
       if (!found) return prev;
       return { ...prev, athlete: found, ...stampSections(prev, ['athlete']) };
+    });
+  },
+
+  updateCoachSettings(patch: Partial<CoachSettings>): void {
+    setData((prev) => {
+      const merged = sanitizeCoachSettings({
+        ...prev.coachSettings,
+        ...patch,
+      });
+      return {
+        ...prev,
+        coachSettings: merged,
+        ...stampSections(prev, ['coachSettings']),
+      };
+    });
+  },
+
+  appendCoachMessages(messages: CoachMessage[]): void {
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    setData((prev) => {
+      const incoming = sanitizeCoachHistory(messages);
+      if (incoming.length === 0) return prev;
+      const nextHistory = [...prev.coachHistory, ...incoming].slice(-COACH_HISTORY_MAX);
+      return {
+        ...prev,
+        coachHistory: nextHistory,
+        ...stampSections(prev, ['coachHistory']),
+      };
+    });
+  },
+
+  clearCoachHistory(): void {
+    setData((prev) => ({
+      ...prev,
+      coachHistory: [],
+      ...stampSections(prev, ['coachHistory']),
+    }));
+  },
+
+  completeWizardSetup(payload: CompleteWizardSetupPayload): void {
+    setData((prev) => {
+      const now = Date.now();
+      const shouldClearDemo = payload.clearDemoData !== false;
+      const normalizedDays = normalizePreferredTrainingDays(
+        payload.profile.preferredTrainingDays,
+        prev.athlete.preferredTrainingDays,
+      );
+      const primaryDiscipline = normalizeDiscipline(
+        payload.profile.primaryDiscipline,
+        'combined',
+      );
+
+      const isSwitchingOffDemo = prev.athlete.id === DEMO_ATHLETE.id;
+      const nextAthleteId = isSwitchingOffDemo ? `athlete-${now}` : prev.athlete.id;
+
+      const nextAthlete: AthleteProfile = {
+        ...payload.profile,
+        id: nextAthleteId,
+        preferredTrainingDays: normalizedDays,
+        primaryDiscipline,
+        updatedAt: now,
+      };
+
+      const nonDemoAthletes = prev.athletes.filter((a) => a.id !== DEMO_ATHLETE.id);
+      const nextAthletes = isSwitchingOffDemo
+        ? [...nonDemoAthletes, nextAthlete]
+        : nonDemoAthletes.some((a) => a.id === nextAthlete.id)
+          ? nonDemoAthletes.map((a) => (a.id === nextAthlete.id ? nextAthlete : a))
+          : [...nonDemoAthletes, nextAthlete];
+
+      const newBenchmark: BenchmarkTest | null = payload.optionalBenchmark
+        ? {
+            ...payload.optionalBenchmark,
+            id: `bench-${now}`,
+            updatedAt: now,
+          }
+        : null;
+
+      const nextSessionLogs: SessionLog[] = shouldClearDemo ? [] : prev.sessionLogs;
+      const nextReadinessLogs: DailyReadiness[] = shouldClearDemo ? [] : prev.readinessLogs;
+      const nextBenchmarks: BenchmarkTest[] = shouldClearDemo
+        ? newBenchmark
+          ? [newBenchmark]
+          : []
+        : newBenchmark
+          ? [...prev.benchmarks, newBenchmark]
+          : prev.benchmarks;
+      const nextCoachHistory: CoachMessage[] = shouldClearDemo ? [] : prev.coachHistory;
+
+      const goalType: TrainingGoal['type'] = payload.goalType ?? 'difficulty_grade';
+      const targetDate = payload.targetDate || addWeeksIso(now, 12);
+      const parsedTargetMs = Date.parse(targetDate);
+      const computedWeeks = Number.isFinite(parsedTargetMs)
+        ? Math.min(24, Math.max(4, Math.round((parsedTargetMs - now) / (7 * 24 * 60 * 60 * 1000))))
+        : 12;
+
+      const nextGoal: TrainingGoal = {
+        id: `goal-${now}`,
+        type: goalType,
+        discipline: primaryDiscipline,
+        targetBoulderIrcra:
+          payload.targetBoulderIrcra ?? Math.min(32, nextAthlete.currentBoulderIrcra + 1),
+        targetLeadIrcra:
+          payload.targetLeadIrcra ?? Math.min(32, nextAthlete.currentLeadIrcra + 1),
+        competitionName:
+          goalType === 'competition'
+            ? payload.competitionName?.trim() || 'Target Competition'
+            : undefined,
+        competitionLevel:
+          goalType === 'competition'
+            ? prev.activeGoal.competitionLevel ?? 'regional'
+            : undefined,
+        targetDate,
+        weeksAvailable: payload.targetDate ? computedWeeks : 12,
+        sessionsPerWeek: normalizedDays.length,
+        preferredTrainingDays: normalizedDays,
+        preferredModel: 'auto',
+        tuneUpCompDates: [],
+      };
+
+      const nextPlan = buildInitialPlan(
+        nextAthlete,
+        nextBenchmarks,
+        nextSessionLogs,
+        nextReadinessLogs,
+        nextGoal,
+      );
+
+      return {
+        ...prev,
+        athletes: nextAthletes,
+        athlete: nextAthlete,
+        benchmarks: nextBenchmarks,
+        sessionLogs: nextSessionLogs,
+        readinessLogs: nextReadinessLogs,
+        activeGoal: nextGoal,
+        activePlan: nextPlan,
+        coachHistory: nextCoachHistory,
+        ...stampSections(
+          prev,
+          [
+            'athlete',
+            'benchmarks',
+            'sessionLogs',
+            'readinessLogs',
+            'activeGoal',
+            'activePlan',
+            'coachHistory',
+          ],
+          now,
+        ),
+      };
     });
   },
 
@@ -714,6 +1013,10 @@ function getSnapshot(): ExtendedClimbingStoreState {
     ...actions,
   };
   return cachedSnapshot;
+}
+
+export function getClimbingStoreState(): ExtendedClimbingStoreState {
+  return getSnapshot();
 }
 
 export function useClimbingStore(): ExtendedClimbingStoreState {

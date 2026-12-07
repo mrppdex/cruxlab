@@ -55,18 +55,27 @@ export function computeReadinessScore(
 }
 
 /**
- * Assesses youth epiphyseal/PHV growth-plate risk, IOC 2023 REDs safeguards,
- * EWMA ACWR load spikes, and daily readiness status.
+ * Assesses age-appropriate (youth <19, adult 19-34, masters 35+) tendon & growth-plate risk,
+ * IOC 2023 REDs safeguards, EWMA ACWR load spikes, and daily readiness status.
  */
 export function assessYouthAndFemaleSafety(
   athlete: AthleteProfile,
   loadSeries: LoadDataPoint[],
   readiness?: DailyReadiness,
 ): SafetyAssessment {
+  const isYouth = athlete.age < 19;
+  const isMasters = athlete.age >= 35;
+  const ageGroup: SafetyAssessment['ageGroup'] = isYouth
+    ? 'youth'
+    : isMasters
+      ? 'masters'
+      : 'adult';
+
   const maturityOffsetYears = computeMaturityOffset(athlete);
 
-  const phvStatus: SafetyAssessment['phvStatus'] =
-    maturityOffsetYears < -0.5
+  const phvStatus: SafetyAssessment['phvStatus'] = !isYouth
+    ? 'post_phv'
+    : maturityOffsetYears < -0.5
       ? 'pre_phv'
       : maturityOffsetYears <= 0.5
         ? 'circa_phv'
@@ -76,54 +85,101 @@ export function assessYouthAndFemaleSafety(
   const fingerAcwr = latestLoad?.fingerAcwr ?? 1.0;
   const totalAcwr = latestLoad?.totalAcwr ?? 1.0;
 
-  const isPhvWindowOrYoung = phvStatus === 'circa_phv' || athlete.age < 16;
-  const isYouth = athlete.age < 19;
-  const redsGuardrailActive = athlete.sex === 'female' || isYouth;
+  const isPhvWindowOrYoung = isYouth && (phvStatus === 'circa_phv' || athlete.age < 16);
+  const redsGuardrailActive =
+    athlete.sex === 'female' || isYouth || athlete.trainingHoursPerWeek >= 14;
+  const hasInjuryHistory = Boolean(
+    athlete.injuryNotes &&
+      athlete.injuryNotes.trim().length > 0 &&
+      !/^(none|n\/a|nil|no|-)$/i.test(athlete.injuryNotes.trim()),
+  );
 
   let epiphysealRiskLevel: SafetyAssessment['epiphysealRiskLevel'] = 'low';
-  if (
-    isPhvWindowOrYoung ||
-    fingerAcwr > 1.5 ||
-    readiness?.readinessZone === 'red'
-  ) {
-    epiphysealRiskLevel = 'high';
-  } else if (
-    phvStatus === 'pre_phv' ||
-    athlete.age < 18 ||
-    fingerAcwr > 1.3 ||
-    readiness?.readinessZone === 'amber'
-  ) {
-    epiphysealRiskLevel = 'moderate';
+  if (isYouth) {
+    if (
+      isPhvWindowOrYoung ||
+      fingerAcwr > 1.5 ||
+      readiness?.readinessZone === 'red'
+    ) {
+      epiphysealRiskLevel = 'high';
+    } else if (
+      phvStatus === 'pre_phv' ||
+      athlete.age < 18 ||
+      fingerAcwr > 1.3 ||
+      readiness?.readinessZone === 'amber'
+    ) {
+      epiphysealRiskLevel = 'moderate';
+    }
+  } else {
+    // Adult (19-34) and Masters (35+): no PHV growth-plate risk; driven by ACWR, readiness, and masters 45+ history
+    if (
+      fingerAcwr > 1.5 ||
+      totalAcwr > 1.5 ||
+      readiness?.readinessZone === 'red'
+    ) {
+      epiphysealRiskLevel = 'high';
+    } else if (
+      fingerAcwr > 1.3 ||
+      totalAcwr > 1.3 ||
+      readiness?.readinessZone === 'amber' ||
+      (isMasters && athlete.age >= 45 && hasInjuryHistory)
+    ) {
+      epiphysealRiskLevel = 'moderate';
+    }
   }
 
   const activeRules: SafetyRule[] = [];
   const blockedModalities: string[] = [];
 
-  // 1. PHV / Epiphyseal Growth-Plate Protection (Schöffl et al. 2004, 2015, 2018; Moore et al. 2015)
-  if (isPhvWindowOrYoung) {
-    blockedModalities.push(
-      'weighted_campus_double_dyno',
-      'max_full_crimp_hang',
-      'added_weight_campus',
-    );
+  // 1. Age-stratified tendon / growth-plate rules
+  if (isYouth) {
+    // PHV / Epiphyseal Growth-Plate Protection (Schöffl et al. 2004, 2015, 2018; Moore et al. 2015)
+    if (isPhvWindowOrYoung) {
+      blockedModalities.push(
+        'weighted_campus_double_dyno',
+        'max_full_crimp_hang',
+        'added_weight_campus',
+      );
+      activeRules.push({
+        id: 'phv-epiphyseal-protection',
+        title: 'PHV Growth-Plate & Epiphyseal Protection',
+        severity: 'critical',
+        detail:
+          `Maturity offset ${maturityOffsetYears >= 0 ? '+' : ''}${maturityOffsetYears.toFixed(1)} yrs (${phvStatus}, age ${athlete.age}). ` +
+          'Full-crimp maximal loading and weighted/double-dyno campus boarding are blocked to protect proximal interphalangeal (PIP) epiphyses. ' +
+          'Replaced with open-hand/half-crimp submaximal hangs (<=85% MVC) and foot-on power, with >=48-72h recovery between finger sessions.',
+      });
+    } else {
+      blockedModalities.push('weighted_campus_double_dyno');
+      activeRules.push({
+        id: 'youth-epiphyseal-monitoring',
+        title: 'Adolescent Epiphyseal Load Guardrail',
+        severity: 'warning',
+        detail:
+          `Post-PHV youth athlete (age ${athlete.age}, offset +${maturityOffsetYears.toFixed(1)} yrs). ` +
+          'Campus double-dynos remain restricted; full-crimp volume capped and >=48h finger recovery enforced between high-intensity sessions.',
+      });
+    }
+  } else if (isMasters) {
+    // Masters (35+) Tendon & Joint Longevity Protocol
     activeRules.push({
-      id: 'phv-epiphyseal-protection',
-      title: 'PHV Growth-Plate & Epiphyseal Protection',
-      severity: 'critical',
+      id: 'masters-tendon-longevity',
+      title: 'Masters Tendon & Joint Longevity Protocol',
+      severity: athlete.age >= 45 ? 'warning' : 'info',
       detail:
-        `Maturity offset ${maturityOffsetYears >= 0 ? '+' : ''}${maturityOffsetYears.toFixed(1)} yrs (${phvStatus}, age ${athlete.age}). ` +
-        'Full-crimp maximal loading and weighted/double-dyno campus boarding are blocked to protect proximal interphalangeal (PIP) epiphyses. ' +
-        'Replaced with open-hand/half-crimp submaximal hangs (<=85% MVC) and foot-on power, with >=48-72h recovery between finger sessions.',
+        `Masters athlete (age ${athlete.age}). ` +
+        'Space maximal finger-loading sessions by >=48-72h, use a 15-20 min progressive finger warm-up before high-intensity crimping, ' +
+        'bias submaximal half-crimp/open-hand grips on amber readiness days, and prioritize joint & tendon collagen recovery.',
     });
-  } else if (isYouth) {
-    blockedModalities.push('weighted_campus_double_dyno');
+  } else {
+    // Adult (19-34) Tendon & Pulley Load Management
     activeRules.push({
-      id: 'youth-epiphyseal-monitoring',
-      title: 'Adolescent Epiphyseal Load Guardrail',
-      severity: 'warning',
+      id: 'adult-tendon-recovery',
+      title: 'Adult Tendon & Pulley Load Management',
+      severity: 'info',
       detail:
-        `Post-PHV youth athlete (age ${athlete.age}, offset +${maturityOffsetYears.toFixed(1)} yrs). ` +
-        'Campus double-dynos remain restricted; full-crimp volume capped and >=48h finger recovery enforced between high-intensity sessions.',
+        `Adult athlete (age ${athlete.age}). ` +
+        'Maintain >=48h recovery between maximal finger sessions and complete a progressive warm-up before high-intensity crimping to protect A2/A4 pulleys.',
     });
   }
 
@@ -185,6 +241,9 @@ export function assessYouthAndFemaleSafety(
   }
 
   return {
+    ageGroup,
+    isYouth,
+    isMasters,
     maturityOffsetYears,
     phvStatus,
     epiphysealRiskLevel,
@@ -229,9 +288,9 @@ export function checkFingerRecoveryWindow(
 }
 
 /**
- * Sanitizes a session block against youth/PHV guardrails:
- * - Converts full_crimp to half_crimp (and caps intensity <= 85% MVC during PHV/high risk)
- * - Replaces weighted campus / double-dyno exercises with foot-on power
+ * Sanitizes a session block against youth/PHV or adult/masters tendon guardrails:
+ * - Converts full_crimp to half_crimp (and caps intensity <= 85% MVC during PHV or finger-fatigue blocks)
+ * - Replaces weighted campus / double-dyno exercises with foot-on power when blocked
  */
 function sanitizeBlockForSafety(
   block: SessionBlock,
@@ -239,17 +298,32 @@ function sanitizeBlockForSafety(
   notes: Set<string>,
 ): SessionBlock {
   const updated: SessionBlock = { ...block };
-  const isPhvRestricted =
+  const swapPrefix = safety.isYouth ? 'Growth-safe swap' : 'Tendon-safe swap';
+  const isFingerRestricted =
     safety.blockedModalities.includes('weighted_campus_double_dyno') ||
-    safety.blockedModalities.includes('max_full_crimp_hang');
+    safety.blockedModalities.includes('max_full_crimp_hang') ||
+    safety.blockedModalities.includes('high_intensity_finger_loading');
 
-  if (isPhvRestricted && updated.gripType === 'full_crimp') {
+  if (isFingerRestricted && updated.gripType === 'full_crimp') {
     updated.gripType = 'half_crimp';
     if (updated.intensityPctMvc && updated.intensityPctMvc > 85) {
       updated.intensityPctMvc = 85;
     }
-    updated.instructions = `${updated.instructions} (Growth-safe swap: switched from full-crimp to half-crimp at <=85% effort.)`;
-    notes.add('Growth-safe swap: Switched full-crimp to half-crimp (<=85% effort).');
+    updated.instructions = `${updated.instructions} (${swapPrefix}: switched from full-crimp to half-crimp at <=85% effort.)`;
+    notes.add(`${swapPrefix}: Switched full-crimp to half-crimp (<=85% effort).`);
+  }
+
+  if (
+    !safety.isYouth &&
+    safety.blockedModalities.includes('high_intensity_finger_loading') &&
+    updated.category === 'finger_strength'
+  ) {
+    if (updated.intensityPctMvc && updated.intensityPctMvc > 75) {
+      updated.intensityPctMvc = 75;
+    }
+    updated.targetRpe = Math.min(updated.targetRpe, 7.0);
+    updated.instructions = `${updated.instructions} (Tendon-safe swap: capped finger load intensity due to elevated tendon fatigue or ACWR.)`;
+    notes.add('Tendon-safe swap: Capped finger loading intensity to protect pulleys and tendons.');
   }
 
   const lowerName = updated.name.toLowerCase();
@@ -262,13 +336,16 @@ function sanitizeBlockForSafety(
       lowerInst.includes('campus') ||
       lowerInst.includes('double-dyno'))
   ) {
-    updated.name = 'Feet-On Explosive Power Bouldering (Growth-Safe)';
+    updated.name = safety.isYouth
+      ? 'Feet-On Explosive Power Bouldering (Growth-Safe)'
+      : 'Feet-On Explosive Power Bouldering (Tendon-Safe)';
     updated.category = 'power_rfd';
     updated.intensityPctMvc = undefined;
     updated.targetRpe = Math.min(updated.targetRpe, 7.5);
-    updated.instructions =
-      'Do dynamic deadpoints and big, snappy moves on steep walls WITH YOUR FEET ON to build power safely while your fingers and joints are growing.';
-    notes.add('Growth-safe swap: Replaced jumping board drills with feet-on power.');
+    updated.instructions = safety.isYouth
+      ? 'Do dynamic deadpoints and big, snappy moves on steep walls WITH YOUR FEET ON to build power safely while your fingers and joints are growing.'
+      : 'Do dynamic deadpoints and big, snappy moves on steep walls WITH YOUR FEET ON to build power while minimizing pulley and tendon shock load.';
+    notes.add(`${swapPrefix}: Replaced jumping board drills with feet-on power.`);
   }
 
   return updated;
@@ -320,13 +397,20 @@ export function applySafetyGuardrailsToSession(
   } else if (zone === 'amber' && discipline !== 'recovery') {
     targetDurationMin = Math.round(session.targetDurationMin * 0.8);
     targetRpe = Math.min(7.5, session.targetRpe);
-    blocks = blocks.map((b) => ({
-      ...b,
-      sets: Math.max(1, Math.round(b.sets * 0.8)),
-      targetRpe: Math.min(7.5, b.targetRpe),
-      gripType: b.gripType === 'full_crimp' ? 'half_crimp' : b.gripType,
-    }));
+    let swappedFullCrimp = false;
+    blocks = blocks.map((b) => {
+      if (b.gripType === 'full_crimp') swappedFullCrimp = true;
+      return {
+        ...b,
+        sets: Math.max(1, Math.round(b.sets * 0.8)),
+        targetRpe: Math.min(7.5, b.targetRpe),
+        gripType: b.gripType === 'full_crimp' ? 'half_crimp' : b.gripType,
+      };
+    });
     notes.add('Amber Zone adjustment: Cut sets by 20% and capped effort at 7.5/10.');
+    if (!safety.isYouth && (swappedFullCrimp || safety.isMasters)) {
+      notes.add('Tendon-safe swap: Biased submaximal half-crimp/open-hand grips for tendon longevity.');
+    }
   }
 
   const estimatedSrpe = Math.round(targetDurationMin * targetRpe);

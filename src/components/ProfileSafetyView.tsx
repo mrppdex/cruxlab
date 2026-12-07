@@ -18,14 +18,14 @@ import { computeEwmaAcwrSeries } from '../engine/loadModel';
 import { computeMaturityOffset } from '../engine/profiler';
 import { assessYouthAndFemaleSafety } from '../engine/safetyGuardrails';
 import { applyCrossAppToSafety, summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import type { ExtendedClimbingStoreState } from '../store/useClimbingStore';
 import type {
   AthleteProfile,
-  BenchmarkTest,
-  ClimbingStoreState,
   CrossAppContextSummary,
+  Discipline,
 } from '../types/climbing';
 import { CitationBadge } from './CitationBadge';
-import { ProfileSetupWizard } from './ProfileSetupWizard';
+import { ProfileSetupWizard, type WizardCompletionPayload } from './ProfileSetupWizard';
 import { TermTooltip } from './TermTooltip';
 
 const WEEKDAY_OPTIONS = [
@@ -41,35 +41,45 @@ const WEEKDAY_OPTIONS = [
 const DEFAULT_TRAINING_DAYS = [0, 1, 2, 3, 4, 5];
 
 export interface ProfileSafetyViewProps {
-  store: ClimbingStoreState;
+  store: ExtendedClimbingStoreState;
   crossAppContext?: CrossAppContextSummary | null;
 }
 
 export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafetyViewProps) {
   const {
     athlete,
+    activeGoal,
     benchmarks,
     sessionLogs,
     readinessLogs,
     gradeScale,
     updateAthlete,
     addBenchmarkTest,
+    completeWizardSetup,
     resetToDemo,
   } = store;
 
   const [profileSaved, setProfileSaved] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardStatusMessage, setWizardStatusMessage] = useState<string | null>(null);
-  const [draft, setDraft] = useState<AthleteProfile>(athlete);
+  const [draft, setDraft] = useState<AthleteProfile>({
+    ...athlete,
+    primaryDiscipline: athlete.primaryDiscipline ?? activeGoal.discipline ?? 'combined',
+  });
 
-  // Sync draft if athlete changes externally (e.g. resetToDemo)
+  // Sync draft if athlete changes externally (e.g. resetToDemo or wizard completion)
+  const effectiveStoreDiscipline: Discipline =
+    athlete.primaryDiscipline ?? activeGoal.discipline ?? 'combined';
   const [prevAthleteId, setPrevAthleteId] = useState(
-    `${athlete.id}|${athlete.name}|${athlete.age}|${(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS).join(',')}`,
+    `${athlete.id}|${athlete.name}|${athlete.age}|${effectiveStoreDiscipline}|${(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS).join(',')}`,
   );
-  const currentKey = `${athlete.id}|${athlete.name}|${athlete.age}|${(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS).join(',')}`;
+  const currentKey = `${athlete.id}|${athlete.name}|${athlete.age}|${effectiveStoreDiscipline}|${(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS).join(',')}`;
   if (currentKey !== prevAthleteId) {
     setPrevAthleteId(currentKey);
-    setDraft(athlete);
+    setDraft({
+      ...athlete,
+      primaryDiscipline: effectiveStoreDiscipline,
+    });
   }
 
   const loadSeries = useMemo(() => computeEwmaAcwrSeries(sessionLogs), [sessionLogs]);
@@ -155,6 +165,31 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
   // Position on -3.0 to +3.0 PHV timeline (0% to 100%)
   const phvPct = Math.min(100, Math.max(0, ((maturityOffset + 3) / 6) * 100));
 
+  const draftDiscipline: Discipline =
+    draft.primaryDiscipline ?? activeGoal.discipline ?? 'combined';
+  const showDraftBoulder = draftDiscipline !== 'lead';
+  const showDraftLead = draftDiscipline !== 'boulder';
+  const draftIsYouth = draft.age < 19;
+
+  const latestLoad = loadSeries.length > 0 ? loadSeries[loadSeries.length - 1] : undefined;
+  const fingerAcwr = latestLoad?.fingerAcwr ?? null;
+  const acwrZoneLabel =
+    fingerAcwr === null
+      ? 'Baseline'
+      : fingerAcwr > 1.5
+        ? `${fingerAcwr.toFixed(2)} (High)`
+        : fingerAcwr > 1.3
+          ? `${fingerAcwr.toFixed(2)} (Caution)`
+          : `${fingerAcwr.toFixed(2)} (Optimal)`;
+  const acwrZoneColor =
+    fingerAcwr === null
+      ? 'text-[var(--accent-lead)]'
+      : fingerAcwr > 1.5
+        ? 'text-[var(--accent-risk)]'
+        : fingerAcwr > 1.3
+          ? 'text-[var(--accent-warning)]'
+          : 'text-[var(--accent-optimal)]';
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -162,16 +197,46 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
         <div className="space-y-1">
           <div className="inline-flex items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider text-[var(--accent-lead)]">
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            <span>Biometrics, Maturity &amp; Safeguards</span>
+            <span>
+              {safety.isYouth
+                ? 'Biometrics, Maturity & Safeguards'
+                : safety.isMasters
+                  ? 'Biometrics, Masters Longevity & Safeguards'
+                  : 'Biometrics, Tendon Recovery & Safeguards'}
+            </span>
           </div>
           <h1 className="font-display text-2xl font-bold tracking-tight">
-            Athlete Profile &amp; Youth/<TermTooltip termId="reds" showIcon>REDs</TermTooltip> Safety Engine
+            {safety.isYouth ? (
+              <>
+                Athlete Profile &amp; Youth/<TermTooltip termId="reds" showIcon>REDs</TermTooltip>{' '}
+                Safety Engine
+              </>
+            ) : safety.isMasters ? (
+              'Athlete Profile & Masters Tendon Safety Engine'
+            ) : (
+              'Athlete Profile & Tendon Safety Engine'
+            )}
           </h1>
           <p className="text-sm text-[var(--text-secondary)]">
-            Live Moore (2015) / Mirwald (2002){' '}
-            <TermTooltip termId="phv">Peak Height Velocity</TermTooltip> estimator, IOC 2023{' '}
-            <TermTooltip termId="reds">REDs</TermTooltip> safeguards, and longitudinal benchmark
-            testing.
+            {safety.isYouth ? (
+              <>
+                Live Moore (2015) / Mirwald (2002){' '}
+                <TermTooltip termId="phv">Peak Height Velocity</TermTooltip> estimator, IOC 2023{' '}
+                <TermTooltip termId="reds">REDs</TermTooltip> safeguards, and longitudinal benchmark
+                testing.
+              </>
+            ) : (
+              <>
+                Age-stratified tendon recovery windows ({safety.isMasters ? '48–72h Masters' : '≥48h Adult'}),{' '}
+                <TermTooltip termId="acwr">EWMA ACWR</TermTooltip> workload protection
+                {safety.redsGuardrailActive ? (
+                  <>
+                    , IOC 2023 <TermTooltip termId="reds">REDs</TermTooltip> safeguards
+                  </>
+                ) : null}
+                , and longitudinal benchmark testing.
+              </>
+            )}
           </p>
         </div>
 
@@ -189,6 +254,7 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
             type="button"
             onClick={() => {
               resetToDemo();
+              setWizardStatusMessage(null);
             }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
           >
@@ -211,132 +277,226 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
       {wizardOpen && (
         <ProfileSetupWizard
           athlete={draft}
+          activeGoal={activeGoal}
           gradeScale={gradeScale}
           latestBenchmark={latestBench}
           loadSeries={loadSeries}
           latestReadiness={latestReadiness}
           onCancel={() => setWizardOpen(false)}
-          onComplete={(nextProfile: AthleteProfile, newBench?: Omit<BenchmarkTest, 'id'>) => {
-            updateAthlete(nextProfile);
-            if (newBench) {
-              addBenchmarkTest(newBench);
-            }
-            const dayCount = (nextProfile.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS).length;
+          onComplete={(payload: WizardCompletionPayload) => {
+            completeWizardSetup({
+              ...payload,
+              clearDemoData: true,
+            });
+            const dayCount = (
+              payload.profile.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS
+            ).length;
+            const discLabel =
+              payload.profile.primaryDiscipline === 'boulder'
+                ? 'Boulder-only'
+                : payload.profile.primaryDiscipline === 'lead'
+                  ? 'Lead-only'
+                  : 'Combined';
             setWizardOpen(false);
             setWizardStatusMessage(
-              `Guided setup complete! Profile, safety rules, and ${dayCount}-day training plan are now synced.`,
+              `Guided setup complete! Demo logs cleared and your personal ${discLabel} ${dayCount}-day training plan is ready.`,
             );
           }}
         />
       )}
 
-      {/* PHV Estimator + Safeguard Rules */}
+      {/* Age-Aware Safety Profile + Safeguard Rules */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* PHV Maturity Offset Panel */}
-        <div className="telemetry-card lg:col-span-5 p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Ruler className="h-4 w-4 text-[var(--accent-boulder)]" aria-hidden="true" />
-              <h2 className="font-display text-lg font-bold">
-                <TermTooltip termId="phv">PHV</TermTooltip>{' '}
-                <TermTooltip termId="maturity_offset" showIcon>
-                  Maturity Offset
-                </TermTooltip>
-              </h2>
+        {safety.isYouth ? (
+          /* PHV Maturity Offset Panel (Youth <19) */
+          <div className="telemetry-card lg:col-span-5 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Ruler className="h-4 w-4 text-[var(--accent-boulder)]" aria-hidden="true" />
+                <h2 className="font-display text-lg font-bold">
+                  <TermTooltip termId="phv">PHV</TermTooltip>{' '}
+                  <TermTooltip termId="maturity_offset" showIcon>
+                    Maturity Offset
+                  </TermTooltip>
+                </h2>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <CitationBadge studyId="moore_2015" compact />
+                <CitationBadge studyId="mirwald_2002" compact />
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <CitationBadge studyId="moore_2015" compact />
-              <CitationBadge studyId="mirwald_2002" compact />
-            </div>
-          </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">Offset</div>
-              <div className="font-mono-telemetry text-xl font-bold text-[var(--text-primary)]">
-                {maturityOffset >= 0 ? '+' : ''}
-                {maturityOffset.toFixed(2)}y
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Offset</div>
+                <div className="font-mono-telemetry text-xl font-bold text-[var(--text-primary)]">
+                  {maturityOffset >= 0 ? '+' : ''}
+                  {maturityOffset.toFixed(2)}y
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  <TermTooltip termId="phv">PHV Phase</TermTooltip>
+                </div>
+                <div className="font-mono-telemetry text-sm font-bold uppercase text-[var(--accent-lead)] mt-1">
+                  {safety.phvStatus.replace('_', '-')}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  <TermTooltip termId="epiphyseal_risk">Growth-Plate Risk</TermTooltip>
+                </div>
+                <div
+                  className={`font-mono-telemetry text-sm font-bold uppercase mt-1 ${
+                    safety.epiphysealRiskLevel === 'high'
+                      ? 'text-[var(--accent-risk)]'
+                      : safety.epiphysealRiskLevel === 'moderate'
+                        ? 'text-[var(--accent-warning)]'
+                        : 'text-[var(--accent-optimal)]'
+                  }`}
+                >
+                  {safety.epiphysealRiskLevel}
+                </div>
               </div>
             </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                <TermTooltip termId="phv">PHV Phase</TermTooltip>
-              </div>
-              <div className="font-mono-telemetry text-sm font-bold uppercase text-[var(--accent-lead)] mt-1">
-                {safety.phvStatus.replace('_', '-')}
-              </div>
-            </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
-              <div className="text-[10px] uppercase text-[var(--text-muted)]">
-                <TermTooltip termId="epiphyseal_risk">Growth-Plate Risk</TermTooltip>
-              </div>
-              <div
-                className={`font-mono-telemetry text-sm font-bold uppercase mt-1 ${
-                  safety.epiphysealRiskLevel === 'high'
-                    ? 'text-[var(--accent-risk)]'
-                    : safety.epiphysealRiskLevel === 'moderate'
-                      ? 'text-[var(--accent-warning)]'
-                      : 'text-[var(--accent-optimal)]'
-                }`}
-              >
-                {safety.epiphysealRiskLevel}
-              </div>
-            </div>
-          </div>
 
-          {/* Visual PHV Timeline (-3y to +3y, highlighting -1y to +1y circa-PHV window) */}
-          <div className="space-y-1.5 pt-1">
-            <div className="flex justify-between text-[11px] text-[var(--text-muted)] font-mono-telemetry">
-              <span>-3.0y (Pre-PHV)</span>
-              <span className="text-[var(--accent-warning)] font-semibold">
-                <TermTooltip termId="phv">Circa-PHV (-1 to +1y)</TermTooltip>
+            {/* Visual PHV Timeline (-3y to +3y, highlighting -1y to +1y circa-PHV window) */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex justify-between text-[11px] text-[var(--text-muted)] font-mono-telemetry">
+                <span>-3.0y (Pre-PHV)</span>
+                <span className="text-[var(--accent-warning)] font-semibold">
+                  <TermTooltip termId="phv">Circa-PHV (-1 to +1y)</TermTooltip>
+                </span>
+                <span>+3.0y (Post-PHV)</span>
+              </div>
+              <div className="relative h-3 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
+                {/* Circa-PHV window: -1 to +1 on [-3, +3] => 33.3% to 66.7% */}
+                <div
+                  className="absolute inset-y-0 bg-[var(--accent-warning-soft)] border-x border-[var(--accent-warning-border)]"
+                  style={{ left: '33.33%', width: '33.33%' }}
+                />
+                <div
+                  className="absolute top-0 bottom-0 w-1.5 -ml-0.5 rounded-full bg-[var(--accent-lead)]"
+                  style={{ left: `${phvPct}%` }}
+                />
+              </div>
+            </div>
+
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              {draft.sittingHeightCm
+                ? 'Using Mirwald et al. (2002) leg-length + sitting-height equation.'
+                : 'Using Moore et al. (2015) standing-height & age equation (add sitting height below for Mirwald 2002).'}
+            </p>
+
+            {safety.blockedModalities.length > 0 && (
+              <div className="rounded-xl border border-[var(--accent-risk-border)] bg-[var(--accent-risk-soft)] p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-risk)]">
+                  Automatically Blocked Modalities
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {safety.blockedModalities.map((mod) => (
+                    <span
+                      key={mod}
+                      className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-mono-telemetry text-[11px] text-[var(--accent-risk)] border border-[var(--accent-risk-border)]"
+                    >
+                      {mod}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Adult (19-34) / Masters (35+) Tendon & Recovery Profile Panel */
+          <div className="telemetry-card lg:col-span-5 p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[var(--accent-optimal)]" aria-hidden="true" />
+                <h2 className="font-display text-lg font-bold">
+                  {safety.isMasters
+                    ? 'Masters Tendon & Recovery Profile'
+                    : 'Adult Tendon & Recovery Profile'}
+                </h2>
+              </div>
+              <span className="rounded-md border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2 py-0.5 text-[11px] font-mono-telemetry font-semibold text-[var(--accent-lead)]">
+                {safety.isMasters ? 'Masters 35+' : 'Adult 19–34'}
               </span>
-              <span>+3.0y (Post-PHV)</span>
             </div>
-            <div className="relative h-3 w-full rounded-full bg-[var(--bg-surface-muted)] overflow-hidden">
-              {/* Circa-PHV window: -1 to +1 on [-3, +3] => 33.3% to 66.7% */}
-              <div
-                className="absolute inset-y-0 bg-[var(--accent-warning-soft)] border-x border-[var(--accent-warning-border)]"
-                style={{ left: '33.33%', width: '33.33%' }}
-              />
-              <div
-                className="absolute top-0 bottom-0 w-1.5 -ml-0.5 rounded-full bg-[var(--accent-lead)]"
-                style={{ left: `${phvPct}%` }}
-              />
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">Age Group</div>
+                <div className="font-mono-telemetry text-sm font-bold text-[var(--text-primary)] mt-1">
+                  {safety.isMasters ? 'Masters (35+)' : 'Adult (19–34)'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  Tendon Recovery
+                </div>
+                <div className="font-mono-telemetry text-sm font-bold text-[var(--accent-optimal)] mt-1">
+                  {safety.isMasters ? '48–72h' : '≥48h'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">
+                  <TermTooltip termId="acwr">ACWR Load</TermTooltip>
+                </div>
+                <div className={`font-mono-telemetry text-xs font-bold mt-1 ${acwrZoneColor}`}>
+                  {acwrZoneLabel}
+                </div>
+              </div>
             </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5 text-xs">
+              <div className="font-semibold text-[var(--text-primary)]">
+                Injury Prevention &amp; Load Focus
+              </div>
+              <p className="text-[var(--text-secondary)] leading-relaxed">
+                {safety.isMasters
+                  ? 'Zero growth-plate restrictions. Prioritize a 15–20 min progressive finger warm-up, 48–72h spacing between max finger sessions, submaximal half-crimp bias on amber readiness days, and joint/tendon collagen recovery.'
+                  : 'Zero growth-plate restrictions. Maintain ≥48h recovery between high-intensity finger sessions, use a 10–15 min progressive pulley warm-up, and keep EWMA ACWR within the 0.80–1.30 sweet spot.'}
+              </p>
+            </div>
+
+            {safety.blockedModalities.length > 0 && (
+              <div className="rounded-xl border border-[var(--accent-risk-border)] bg-[var(--accent-risk-soft)] p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-risk)]">
+                  Active Safeguard Restrictions
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {safety.blockedModalities.map((mod) => (
+                    <span
+                      key={mod}
+                      className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-mono-telemetry text-[11px] text-[var(--accent-risk)] border border-[var(--accent-risk-border)]"
+                    >
+                      {mod}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
+        )}
 
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            {draft.sittingHeightCm
-              ? 'Using Mirwald et al. (2002) leg-length + sitting-height equation.'
-              : 'Using Moore et al. (2015) standing-height & age equation (add sitting height below for Mirwald 2002).'}
-          </p>
-
-          {safety.blockedModalities.length > 0 && (
-            <div className="rounded-xl border border-[var(--accent-risk-border)] bg-[var(--accent-risk-soft)] p-3 space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-risk)]">
-                Automatically Blocked Modalities
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {safety.blockedModalities.map((mod) => (
-                  <span
-                    key={mod}
-                    className="rounded-md bg-[var(--bg-surface)] px-2 py-0.5 font-mono-telemetry text-[11px] text-[var(--accent-risk)] border border-[var(--accent-risk-border)]"
-                  >
-                    {mod}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Transparent Youth & REDs Safeguard Rules Panel */}
+        {/* Transparent Safeguard Rules Panel */}
         <div className="telemetry-card lg:col-span-7 p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-lg font-bold">
-                Active Youth &amp; <TermTooltip termId="reds" showIcon>REDs</TermTooltip> Safeguard Rules
+                {safety.isYouth ? (
+                  <>
+                    Active Youth &amp; <TermTooltip termId="reds" showIcon>REDs</TermTooltip>{' '}
+                    Safeguard Rules
+                  </>
+                ) : safety.redsGuardrailActive ? (
+                  <>
+                    Active Tendon &amp; <TermTooltip termId="reds" showIcon>REDs</TermTooltip>{' '}
+                    Safeguard Rules
+                  </>
+                ) : (
+                  'Active Tendon & Load Safeguard Rules'
+                )}
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
                 Enforced automatically across every generated training plan and daily session.
@@ -344,7 +504,7 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
             </div>
             <div className="flex items-center gap-1.5">
               <CitationBadge studyId="schoffl_2020" compact />
-              <CitationBadge studyId="mountjoy_2023" compact />
+              {safety.redsGuardrailActive && <CitationBadge studyId="mountjoy_2023" compact />}
             </div>
           </div>
 
@@ -437,14 +597,14 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
 
             <div>
               <label htmlFor="prof-age" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Age (years)
+                Age (years, 8–85)
               </label>
               <input
                 id="prof-age"
                 type="number"
-                step="0.1"
+                step="0.5"
                 min={8}
-                max={75}
+                max={85}
                 value={draft.age}
                 onChange={(e) => setDraft({ ...draft, age: Number(e.target.value) })}
                 className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
@@ -484,60 +644,84 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
             </div>
 
             <div>
-              <label htmlFor="prof-sitting" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Sitting Height (cm, opt)
+              <label htmlFor="prof-discipline" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                Primary Discipline
               </label>
-              <input
-                id="prof-sitting"
-                type="number"
-                step="0.5"
-                min={50}
-                max={120}
-                value={draft.sittingHeightCm ?? ''}
-                placeholder="Optional"
+              <select
+                id="prof-discipline"
+                value={draftDiscipline}
                 onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    sittingHeightCm: e.target.value ? Number(e.target.value) : undefined,
-                  })
+                  setDraft({ ...draft, primaryDiscipline: e.target.value as Discipline })
                 }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
-              />
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm"
+              >
+                <option value="boulder">Boulder Only</option>
+                <option value="lead">Lead Only</option>
+                <option value="combined">Boulder + Lead Combined</option>
+              </select>
             </div>
 
-            <div>
-              <label htmlFor="prof-boulder" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Boulder <TermTooltip termId="ircra">IRCRA</TermTooltip> ({ircraToGradeLabel(draft.currentBoulderIrcra, gradeScale)})
-              </label>
-              <input
-                id="prof-boulder"
-                type="number"
-                min={8}
-                max={32}
-                value={draft.currentBoulderIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, currentBoulderIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
-              />
-            </div>
+            {draftIsYouth && (
+              <div>
+                <label htmlFor="prof-sitting" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Sitting Height (cm, opt)
+                </label>
+                <input
+                  id="prof-sitting"
+                  type="number"
+                  step="0.5"
+                  min={50}
+                  max={120}
+                  value={draft.sittingHeightCm ?? ''}
+                  placeholder="Optional"
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      sittingHeightCm: e.target.value ? Number(e.target.value) : undefined,
+                    })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
+                />
+              </div>
+            )}
 
-            <div>
-              <label htmlFor="prof-lead" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                Lead <TermTooltip termId="ircra">IRCRA</TermTooltip> ({ircraToGradeLabel(draft.currentLeadIrcra, gradeScale)})
-              </label>
-              <input
-                id="prof-lead"
-                type="number"
-                min={8}
-                max={32}
-                value={draft.currentLeadIrcra}
-                onChange={(e) =>
-                  setDraft({ ...draft, currentLeadIrcra: Number(e.target.value) })
-                }
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
-              />
-            </div>
+            {showDraftBoulder && (
+              <div>
+                <label htmlFor="prof-boulder" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Boulder <TermTooltip termId="ircra">IRCRA</TermTooltip> ({ircraToGradeLabel(draft.currentBoulderIrcra, gradeScale)})
+                </label>
+                <input
+                  id="prof-boulder"
+                  type="number"
+                  min={8}
+                  max={32}
+                  value={draft.currentBoulderIrcra}
+                  onChange={(e) =>
+                    setDraft({ ...draft, currentBoulderIrcra: Number(e.target.value) })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
+                />
+              </div>
+            )}
+
+            {showDraftLead && (
+              <div>
+                <label htmlFor="prof-lead" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Lead <TermTooltip termId="ircra">IRCRA</TermTooltip> ({ircraToGradeLabel(draft.currentLeadIrcra, gradeScale)})
+                </label>
+                <input
+                  id="prof-lead"
+                  type="number"
+                  min={8}
+                  max={32}
+                  value={draft.currentLeadIrcra}
+                  onChange={(e) =>
+                    setDraft({ ...draft, currentLeadIrcra: Number(e.target.value) })
+                  }
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm font-mono-telemetry"
+                />
+              </div>
+            )}
 
             <div>
               <label htmlFor="prof-hours" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
@@ -644,31 +828,37 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
           </div>
 
           <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-            {[...readinessLogs].reverse().slice(0, 8).map((entry) => (
-              <div
-                key={entry.date}
-                className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs"
-              >
-                <span className="font-mono-telemetry text-[var(--text-secondary)]">
-                  {entry.date}
-                </span>
-                <div className="flex items-center gap-3 font-mono-telemetry">
-                  <span>Stiff: {entry.fingerStiffness}/5</span>
-                  <span>Sleep: {entry.sleepQuality}/5</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                      entry.readinessZone === 'red'
-                        ? 'bg-[var(--accent-risk-soft)] text-[var(--accent-risk)]'
-                        : entry.readinessZone === 'amber'
-                          ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)]'
-                          : 'bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
-                    }`}
-                  >
-                    {entry.score}
-                  </span>
-                </div>
+            {readinessLogs.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                No readiness check-ins logged yet. Log your first daily check-in from the Dashboard.
               </div>
-            ))}
+            ) : (
+              [...readinessLogs].reverse().slice(0, 8).map((entry) => (
+                <div
+                  key={entry.date}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-xs"
+                >
+                  <span className="font-mono-telemetry text-[var(--text-secondary)]">
+                    {entry.date}
+                  </span>
+                  <div className="flex items-center gap-3 font-mono-telemetry">
+                    <span>Stiff: {entry.fingerStiffness}/5</span>
+                    <span>Sleep: {entry.sleepQuality}/5</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        entry.readinessZone === 'red'
+                          ? 'bg-[var(--accent-risk-soft)] text-[var(--accent-risk)]'
+                          : entry.readinessZone === 'amber'
+                            ? 'bg-[var(--accent-warning-soft)] text-[var(--accent-warning)]'
+                            : 'bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
+                      }`}
+                    >
+                      {entry.score}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </section>
@@ -852,28 +1042,39 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)] font-mono-telemetry">
-              {[...benchmarks].reverse().map((b) => {
-                const hangPct = ((b.maxHang7sKg / athlete.weightKg) * 100).toFixed(0);
-                const cfPct = ((b.criticalForceKg / athlete.weightKg) * 100).toFixed(0);
-                return (
-                  <tr key={b.id} className="hover:bg-[var(--bg-surface-elevated)]">
-                    <td className="py-2.5 pr-3 text-[var(--text-secondary)]">{b.date}</td>
-                    <td className="py-2.5 px-3 font-semibold">
-                      {b.maxHang7sKg} kg <span className="text-[var(--text-muted)]">({hangPct}% BW)</span>
-                    </td>
-                    <td className="py-2.5 px-3">{b.maxHangEdgeMm} mm</td>
-                    <td className="py-2.5 px-3">{b.rfd200msKgPerSec} kg/s</td>
-                    <td className="py-2.5 px-3 font-semibold">
-                      {b.criticalForceKg} kg <span className="text-[var(--text-muted)]">({cfPct}% BW)</span>
-                    </td>
-                    <td className="py-2.5 px-3">{b.wPrimeKgSec} kg·s</td>
-                    <td className="py-2.5 px-3">+{b.pullupMaxAddedKg} kg</td>
-                    <td className="py-2.5 pl-3">
-                      {b.shoulderMobilityScore}/{b.hipMobilityScore}
-                    </td>
-                  </tr>
-                );
-              })}
+              {benchmarks.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={8}
+                    className="py-5 text-center font-sans text-xs text-[var(--text-muted)]"
+                  >
+                    No benchmark tests logged yet. Use the form above to record your baseline.
+                  </td>
+                </tr>
+              ) : (
+                [...benchmarks].reverse().map((b) => {
+                  const hangPct = ((b.maxHang7sKg / athlete.weightKg) * 100).toFixed(0);
+                  const cfPct = ((b.criticalForceKg / athlete.weightKg) * 100).toFixed(0);
+                  return (
+                    <tr key={b.id} className="hover:bg-[var(--bg-surface-elevated)]">
+                      <td className="py-2.5 pr-3 text-[var(--text-secondary)]">{b.date}</td>
+                      <td className="py-2.5 px-3 font-semibold">
+                        {b.maxHang7sKg} kg <span className="text-[var(--text-muted)]">({hangPct}% BW)</span>
+                      </td>
+                      <td className="py-2.5 px-3">{b.maxHangEdgeMm} mm</td>
+                      <td className="py-2.5 px-3">{b.rfd200msKgPerSec} kg/s</td>
+                      <td className="py-2.5 px-3 font-semibold">
+                        {b.criticalForceKg} kg <span className="text-[var(--text-muted)]">({cfPct}% BW)</span>
+                      </td>
+                      <td className="py-2.5 px-3">{b.wPrimeKgSec} kg·s</td>
+                      <td className="py-2.5 px-3">+{b.pullupMaxAddedKg} kg</td>
+                      <td className="py-2.5 pl-3">
+                        {b.shoulderMobilityScore}/{b.hipMobilityScore}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
