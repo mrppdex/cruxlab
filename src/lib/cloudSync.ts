@@ -1,0 +1,549 @@
+import {
+  acceptInvite,
+  getSettings,
+  getUser,
+  handleAuthCallback,
+  login,
+  logout,
+  oauthLogin,
+  onAuthChange,
+  requestPasswordRecovery,
+  signup,
+  updateUser,
+} from '@netlify/identity';
+import {
+  applyCruxLabRemoteSnapshot,
+  getCruxLabSyncSnapshot,
+} from '../store/useClimbingStore';
+import type {
+  CoachingAppId,
+  CrossAppContextSummary,
+  CrossAppLoadEvent,
+  CrossAppPeerNote,
+} from '../types/climbing';
+import {
+  mergeCruxlabLocalAndRemote,
+  normalizeCruxlabSessionToLoadEvent,
+} from './crossAppCoach';
+
+export interface CloudUser {
+  id: string;
+  email: string;
+  name?: string;
+  roles?: string[];
+}
+
+export interface CloudIdentityCapabilities {
+  available: boolean;
+  disableSignup: boolean;
+  providers: string[];
+}
+
+export interface CloudSyncStatus {
+  available: boolean;
+  user: CloudUser | null;
+  state: 'local_only' | 'signed_out' | 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+  revision: number;
+  lastSyncedAt: string | null;
+  error: string | null;
+}
+
+const REV_KEY = 'paweldos.syncRevision.cruxlab';
+const DEVICE_KEY = 'paweldos.deviceId';
+const CROSS_APP_CACHE_KEY = 'cruxlab.crossAppCache.v1';
+const CROSS_APP_QUEUE_KEY = 'cruxlab.crossAppQueue.v1';
+
+type Listener = (status: CloudSyncStatus) => void;
+type CrossAppListener = (ctx: CrossAppContextSummary | null) => void;
+
+const listeners = new Set<Listener>();
+const crossAppListeners = new Set<CrossAppListener>();
+
+let currentStatus: CloudSyncStatus = {
+  available: true,
+  user: null,
+  state: 'signed_out',
+  revision: readRevision(),
+  lastSyncedAt: null,
+  error: null,
+};
+let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight: Promise<void> | null = null;
+let initialized = false;
+
+function readRevision(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    return Number(window.localStorage.getItem(REV_KEY) || 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeRevision(rev: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(REV_KEY, String(rev));
+  } catch {
+    // ignore
+  }
+}
+
+function getDeviceId(): string {
+  if (typeof window === 'undefined') return 'ssr';
+  try {
+    const existing = window.localStorage.getItem(DEVICE_KEY);
+    if (existing) return existing;
+    const id = crypto.randomUUID?.() || `cl_${Date.now().toString(36)}`;
+    window.localStorage.setItem(DEVICE_KEY, id);
+    return id;
+  } catch {
+    return `cl_${Date.now().toString(36)}`;
+  }
+}
+
+function emitStatus(patch: Partial<CloudSyncStatus>): void {
+  currentStatus = { ...currentStatus, ...patch };
+  for (const fn of listeners) fn(currentStatus);
+}
+
+function emitCrossApp(ctx: CrossAppContextSummary | null): void {
+  for (const fn of crossAppListeners) fn(ctx);
+}
+
+async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`) as Error & {
+      status?: number;
+      data?: any;
+    };
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data as T;
+}
+
+export function getCachedCrossAppContext(): CrossAppContextSummary | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CROSS_APP_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as CrossAppContextSummary) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedCrossApp(ctx: CrossAppContextSummary | null): void {
+  if (typeof window === 'undefined' || !ctx) return;
+  try {
+    window.localStorage.setItem(CROSS_APP_CACHE_KEY, JSON.stringify(ctx));
+  } catch {
+    // ignore
+  }
+  emitCrossApp(ctx);
+}
+
+function enqueueCrossAppOp(op: any): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(CROSS_APP_QUEUE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    const next = [
+      ...(Array.isArray(arr) ? arr : []),
+      { ...op, queuedAt: new Date().toISOString() },
+    ].slice(-60);
+    window.localStorage.setItem(CROSS_APP_QUEUE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+}
+
+async function flushCrossAppQueue(): Promise<void> {
+  if (typeof window === 'undefined' || !currentStatus.user) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  let arr: any[] = [];
+  try {
+    const raw = window.localStorage.getItem(CROSS_APP_QUEUE_KEY);
+    arr = raw ? JSON.parse(raw) : [];
+  } catch {
+    return;
+  }
+  if (!Array.isArray(arr) || arr.length === 0) return;
+
+  const remaining: any[] = [];
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i];
+    try {
+      if (item.type === 'load') {
+        await apiJson('/api/coach/load', {
+          method: 'POST',
+          body: JSON.stringify({ events: item.events }),
+        });
+      } else if (item.type === 'note') {
+        await apiJson('/api/coach/notes', {
+          method: 'POST',
+          body: JSON.stringify(item.note),
+        });
+      } else if (item.type === 'ack') {
+        await apiJson(`/api/coach/notes/${encodeURIComponent(item.noteId)}/ack`, {
+          method: 'POST',
+          body: JSON.stringify({ acknowledgedByApp: 'cruxlab' }),
+        });
+      }
+    } catch (err: any) {
+      if (err?.status && err.status >= 400 && err.status < 500 && err.status !== 401) continue;
+      remaining.push(...arr.slice(i));
+      break;
+    }
+  }
+  try {
+    window.localStorage.setItem(CROSS_APP_QUEUE_KEY, JSON.stringify(remaining));
+  } catch {
+    // ignore
+  }
+}
+
+async function backfillRecentUserSessions(): Promise<void> {
+  if (!currentStatus.user) return;
+  const snap = getCruxLabSyncSnapshot();
+  if (!snap.hasUserEdits) return;
+  const cutoffIso = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  const recentCompleted = (snap.sessionLogs || [])
+    .filter(
+      (s) =>
+        s.completed &&
+        !String(s.id || '').startsWith('demo-') &&
+        String(s.date || '') >= cutoffIso,
+    )
+    .slice(-20);
+  if (recentCompleted.length === 0) return;
+  const events = recentCompleted.map((s) => normalizeCruxlabSessionToLoadEvent(s, snap.athlete));
+  await cloudSync.pushLoadEvents(events);
+}
+
+export const cloudSync = {
+  subscribe(fn: Listener): () => void {
+    listeners.add(fn);
+    fn(currentStatus);
+    return () => listeners.delete(fn);
+  },
+
+  subscribeCrossApp(fn: CrossAppListener): () => void {
+    crossAppListeners.add(fn);
+    fn(getCachedCrossAppContext());
+    return () => crossAppListeners.delete(fn);
+  },
+
+  getStatus(): CloudSyncStatus {
+    return currentStatus;
+  },
+
+  async getCapabilities(): Promise<CloudIdentityCapabilities> {
+    try {
+      const s = await getSettings();
+      const providers = Object.entries(s.providers || {})
+        .filter(([, enabled]) => Boolean(enabled))
+        .map(([name]) => name);
+      return { available: true, disableSignup: Boolean(s.disableSignup), providers };
+    } catch {
+      return { available: false, disableSignup: true, providers: [] };
+    }
+  },
+
+  async init(): Promise<{ user: CloudUser | null; callbackType?: string; inviteToken?: string }> {
+    let cbResult: any = null;
+    try {
+      cbResult = await handleAuthCallback().catch(() => null);
+    } catch {
+      cbResult = null;
+    }
+
+    if (!initialized) {
+      initialized = true;
+      onAuthChange((_event, nextUser) => {
+        emitStatus({
+          user: nextUser
+            ? { id: nextUser.id, email: nextUser.email ?? '', name: nextUser.name, roles: nextUser.roles }
+            : null,
+          state: nextUser ? 'idle' : 'signed_out',
+        });
+      });
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', () => {
+          if (currentStatus.user) void cloudSync.syncNow('push');
+        });
+      }
+    }
+
+    const caps = await cloudSync.getCapabilities();
+    const user = await getUser().catch(() => null);
+    if (user) {
+      const mapped: CloudUser = {
+        id: user.id,
+        email: user.email ?? '',
+        name: user.name,
+        roles: user.roles,
+      };
+      emitStatus({ user: mapped, state: 'idle', available: true });
+      await cloudSync.syncNow('hydrate');
+      await backfillRecentUserSessions().catch(() => {});
+      await cloudSync.refreshCrossAppContext().catch(() => {});
+      return { user: mapped, callbackType: cbResult?.type, inviteToken: cbResult?.token };
+    }
+
+    emitStatus({
+      available: caps.available,
+      user: null,
+      state: caps.available ? 'signed_out' : 'local_only',
+    });
+    return { user: null, callbackType: cbResult?.type, inviteToken: cbResult?.token };
+  },
+
+  async login(email: string, password: string): Promise<CloudUser> {
+    const u = await login(email, password);
+    const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
+    emitStatus({ user: mapped, state: 'idle', available: true });
+    await cloudSync.syncNow('hydrate');
+    await backfillRecentUserSessions().catch(() => {});
+    await cloudSync.refreshCrossAppContext().catch(() => {});
+    return mapped;
+  },
+
+  async signup(email: string, password: string): Promise<CloudUser> {
+    const u = await signup(email, password);
+    const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
+    emitStatus({ user: mapped, state: 'idle', available: true });
+    await cloudSync.syncNow('hydrate');
+    return mapped;
+  },
+
+  oauthLogin(provider: string): void {
+    oauthLogin(provider as any);
+  },
+
+  async acceptInvite(token: string, password: string): Promise<CloudUser> {
+    const u = await acceptInvite(token, password);
+    const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
+    emitStatus({ user: mapped, state: 'idle', available: true });
+    await cloudSync.syncNow('hydrate');
+    await cloudSync.refreshCrossAppContext().catch(() => {});
+    return mapped;
+  },
+
+  async requestPasswordRecovery(email: string): Promise<void> {
+    await requestPasswordRecovery(email);
+  },
+
+  async completeRecoveryPassword(newPassword: string): Promise<void> {
+    await updateUser({ password: newPassword });
+  },
+
+  async signOut(): Promise<void> {
+    if (syncTimer) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+    try {
+      await logout();
+    } finally {
+      emitStatus({ user: null, state: 'signed_out', error: null });
+    }
+  },
+
+  async syncNow(mode: 'hydrate' | 'push' = 'push'): Promise<void> {
+    if (syncInFlight) return syncInFlight;
+    if (!currentStatus.user) {
+      emitStatus({ state: 'signed_out' });
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      emitStatus({ state: 'offline' });
+      return;
+    }
+
+    syncInFlight = (async () => {
+      emitStatus({ state: 'syncing', error: null });
+      try {
+        await flushCrossAppQueue();
+
+        let local = getCruxLabSyncSnapshot();
+        let baseRev = readRevision();
+
+        if (mode === 'hydrate' || baseRev === 0) {
+          const remoteRes = await apiJson<{ revision: number; state: any }>('/api/sync/state/cruxlab');
+          if (remoteRes.state && remoteRes.revision > 0) {
+            if (!local.hasUserEdits) {
+              applyCruxLabRemoteSnapshot(remoteRes.state);
+              writeRevision(remoteRes.revision);
+              emitStatus({
+                state: 'synced',
+                revision: remoteRes.revision,
+                lastSyncedAt: new Date().toISOString(),
+              });
+              return;
+            }
+            local = mergeCruxlabLocalAndRemote(local, remoteRes.state);
+            applyCruxLabRemoteSnapshot(local);
+            baseRev = remoteRes.revision;
+          } else if (!local.hasUserEdits) {
+            writeRevision(0);
+            emitStatus({
+              state: 'synced',
+              revision: 0,
+              lastSyncedAt: new Date().toISOString(),
+            });
+            return;
+          } else {
+            baseRev = 0;
+          }
+        }
+
+        const pushAttempt = (stateToPush: any, rev: number) =>
+          apiJson<{ ok: boolean; revision: number }>('/api/sync/state/cruxlab', {
+            method: 'PUT',
+            body: JSON.stringify({
+              baseRevision: rev,
+              schemaVersion: 1,
+              state: stateToPush,
+              deviceId: getDeviceId(),
+              clientUpdatedAt: new Date().toISOString(),
+            }),
+          });
+
+        try {
+          const res = await pushAttempt(local, baseRev);
+          writeRevision(res.revision);
+          emitStatus({
+            state: 'synced',
+            revision: res.revision,
+            lastSyncedAt: new Date().toISOString(),
+          });
+        } catch (err: any) {
+          if (err?.status === 409 && err?.data) {
+            const merged = err.data.serverState
+              ? mergeCruxlabLocalAndRemote(getCruxLabSyncSnapshot(), err.data.serverState)
+              : getCruxLabSyncSnapshot();
+            applyCruxLabRemoteSnapshot(merged);
+            const retry = await pushAttempt(merged, Number(err.data.serverRevision || 0));
+            writeRevision(retry.revision);
+            emitStatus({
+              state: 'synced',
+              revision: retry.revision,
+              lastSyncedAt: new Date().toISOString(),
+            });
+          } else {
+            throw err;
+          }
+        }
+      } catch (err: any) {
+        if (err?.status === 401) {
+          emitStatus({ user: null, state: 'signed_out', error: null });
+          return;
+        }
+        emitStatus({
+          state: typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error',
+          error: err?.message || 'Sync failed',
+        });
+      } finally {
+        syncInFlight = null;
+      }
+    })();
+
+    return syncInFlight;
+  },
+
+  schedulePush(delayMs = 1200): void {
+    if (!currentStatus.user) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      void cloudSync.syncNow('push');
+    }, delayMs);
+  },
+
+  async refreshCrossAppContext(): Promise<CrossAppContextSummary | null> {
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return getCachedCrossAppContext();
+    }
+    try {
+      await flushCrossAppQueue();
+      const ctx = await apiJson<CrossAppContextSummary>('/api/coach/context?app=cruxlab&days=14');
+      writeCachedCrossApp(ctx);
+      return ctx;
+    } catch {
+      return getCachedCrossAppContext();
+    }
+  },
+
+  async pushLoadEvents(events: CrossAppLoadEvent[]): Promise<void> {
+    if (!events.length || !currentStatus.user) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueCrossAppOp({ type: 'load', events });
+      return;
+    }
+    try {
+      await apiJson('/api/coach/load', { method: 'POST', body: JSON.stringify({ events }) });
+    } catch {
+      enqueueCrossAppOp({ type: 'load', events });
+    }
+  },
+
+  async createPeerNote(note: {
+    fromApp: 'cruxlab';
+    toApp: Exclude<CoachingAppId, 'cruxlab'>;
+    category: CrossAppPeerNote['category'];
+    priority: CrossAppPeerNote['priority'];
+    message: string;
+    context?: Record<string, unknown>;
+    dedupeKey?: string;
+    ttlHours?: number;
+  }): Promise<void> {
+    if (!currentStatus.user) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueCrossAppOp({ type: 'note', note });
+      return;
+    }
+    try {
+      await apiJson('/api/coach/notes', { method: 'POST', body: JSON.stringify(note) });
+    } catch {
+      enqueueCrossAppOp({ type: 'note', note });
+    }
+  },
+
+  async ackPeerNote(noteId: string): Promise<void> {
+    const cached = getCachedCrossAppContext();
+    if (cached && Array.isArray(cached.activePeerNotes)) {
+      cached.activePeerNotes = cached.activePeerNotes.filter((n) => n.id !== noteId);
+      writeCachedCrossApp(cached);
+    }
+    if (!currentStatus.user) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueCrossAppOp({ type: 'ack', noteId });
+      return;
+    }
+    try {
+      await apiJson(`/api/coach/notes/${encodeURIComponent(noteId)}/ack`, {
+        method: 'POST',
+        body: JSON.stringify({ acknowledgedByApp: 'cruxlab' }),
+      });
+    } catch {
+      enqueueCrossAppOp({ type: 'ack', noteId });
+    }
+  },
+};

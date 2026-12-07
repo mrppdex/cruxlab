@@ -1,0 +1,192 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+/* ==========================================================================
+   CruxLab Athletic-Telemetry Design System
+   Light Theme: "Warm Chalk" (default)
+   Dark Theme:  "Carbon Slate" ([data-theme="dark"] or .dark)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #f6f5f1;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #fcfbf9;
+  --bg-surface-muted: #eeece5;
+  --bg-surface-hover: #e7e4db;
+
+  /* Borders */
+  --border-subtle: #e4e1d8;
+  --border-strong: #cfc9bc;
+
+  /* Typography */
+  --text-primary: #16191e;
+  --text-secondary: #505764;
+  --text-muted: #767e8d;
+  --text-inverse: #ffffff;
+
+  /* Semantic Discipline & Telemetry Accents */
+  --accent-boulder: #d97706;
+  --accent-boulder-soft: rgba(217, 119, 6, 0.12);
+  --accent-boulder-border: rgba(217, 119, 6, 0.32);
+
+  --accent-lead: #0284c7;
+  --accent-lead-soft: rgba(2, 132, 199, 0.12);
+  --accent-lead-border: rgba(2, 132, 199, 0.32);
+
+  --accent-optimal: #059669;
+  --accent-optimal-soft: rgba(5, 150, 105, 0.12);
+  --accent-optimal-border: rgba(5, 150, 105, 0.32);
+
+  --accent-risk: #e11d48;
+  --accent-risk-soft: rgba(225, 29, 72, 0.12);
+  --accent-risk-border: rgba(225, 29, 72, 0.32);
+
+  --accent-warning: #d97706;
+  --accent-warning-soft: rgba(217, 119, 6, 0.12);
+  --accent-warning-border: rgba(217, 119, 6, 0.32);
+
+  --accent-primary: #0f172a;
+  --accent-primary-soft: rgba(15, 23, 42, 0.08);
+
+  /* Chart grid & tooltip */
+  --chart-grid: rgba(22, 25, 30, 0.08);
+  --chart-axis: #767e8d;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px rgba(22, 25, 30, 0.05), 0 1px 3px rgba(22, 25, 30, 0.04);
+  --shadow-elevated: 0 8px 24px -4px rgba(22, 25, 30, 0.1);
+}
+
+[data-theme="dark"],
+.dark {
+  color-scheme: dark;
+
+  /* Surfaces - Carbon Slate */
+  --bg-canvas: #0b0e13;
+  --bg-surface: #121720;
+  --bg-surface-elevated: #171d28;
+  --bg-surface-muted: #1b2230;
+  --bg-surface-hover: #222b3c;
+
+  /* Borders */
+  --border-subtle: #232c3b;
+  --border-strong: #334055;
+
+  /* Typography */
+  --text-primary: #f1f5f9;
+  --text-secondary: #9aa5b8;
+  --text-muted: #6c788e;
+  --text-inverse: #0b0e13;
+
+  /* Semantic Discipline & Telemetry Accents */
+  --accent-boulder: #f59e0b;
+  --accent-boulder-soft: rgba(245, 158, 11, 0.14);
+  --accent-boulder-border: rgba(245, 158, 11, 0.35);
+
+  --accent-lead: #38bdf8;
+  --accent-lead-soft: rgba(56, 189, 248, 0.14);
+  --accent-lead-border: rgba(56, 189, 248, 0.35);
+
+  --accent-optimal: #10b981;
+  --accent-optimal-soft: rgba(16, 185, 129, 0.14);
+  --accent-optimal-border: rgba(16, 185, 129, 0.35);
+
+  --accent-risk: #fb7185;
+  --accent-risk-soft: rgba(251, 113, 133, 0.15);
+  --accent-risk-border: rgba(251, 113, 133, 0.38);
+
+  --accent-warning: #fbbf24;
+  --accent-warning-soft: rgba(251, 191, 36, 0.14);
+  --accent-warning-border: rgba(251, 191, 36, 0.35);
+
+  --accent-primary: #f1f5f9;
+  --accent-primary-soft: rgba(241, 245, 249, 0.1);
+
+  /* Chart grid & tooltip */
+  --chart-grid: rgba(241, 245, 249, 0.08);
+  --chart-axis: #7a869a;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.2);
+  --shadow-elevated: 0 12px 28px -4px rgba(0, 0, 0, 0.5);
+}
+
+@layer base {
+  html {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+}
+
+/* Telemetry & Typography Utilities */
+.font-display {
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+}
+
+.font-mono-telemetry {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.telemetry-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow-card);
+}
+
+.telemetry-grid-bg {
+  background-image:
+    linear-gradient(to right, var(--chart-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--chart-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Native modal dialog containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(11, 14, 19, 0.65);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
