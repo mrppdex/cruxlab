@@ -1097,6 +1097,17 @@ export function PlanStudioView() {
                           >
                             {session.dayLabel} • {session.discipline}
                           </span>
+                          {(session.orchestratedMeta?.orchestratedBy === 'sztab' ||
+                            activePlan?.orchestratedMeta?.orchestratedBy === 'sztab') && (
+                            <span className="rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 font-mono-telemetry text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                              SZTAB
+                            </span>
+                          )}
+                          {session.orchestratedMeta?.sessionDate && (
+                            <span className="text-[11px] font-mono-telemetry text-[var(--text-muted)]">
+                              {session.orchestratedMeta.sessionDate}
+                            </span>
+                          )}
                           <span className="text-xs font-mono-telemetry text-[var(--text-muted)]">
                             {session.targetDurationMin} min • <TermTooltip termId="rpe">RPE</TermTooltip>{' '}
                             {session.targetRpe}

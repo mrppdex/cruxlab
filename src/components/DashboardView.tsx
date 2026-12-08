@@ -683,13 +683,24 @@ export function DashboardView({
         <div className={`telemetry-card lg:col-span-7 p-5 sm:p-6 space-y-4 border ${zoneStyles.border}`}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <div className="flex items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider text-[var(--text-muted)]">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider text-[var(--text-muted)]">
                 <CalendarCheck2 className="h-4 w-4 text-[var(--accent-lead)]" aria-hidden="true" />
                 <span>
                   {nextPlanned
                     ? `Week ${nextPlanned.weekNumber} · ${nextPlanned.phaseName}`
                     : "Today's Session"}
                 </span>
+                {(nextPlanned?.session.orchestratedMeta?.orchestratedBy === 'sztab' ||
+                  activePlan?.orchestratedMeta?.orchestratedBy === 'sztab') && (
+                  <span className="rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                    SZTAB
+                  </span>
+                )}
+                {nextPlanned?.session.orchestratedMeta?.sessionDate && (
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    · {nextPlanned.session.orchestratedMeta.sessionDate}
+                  </span>
+                )}
               </div>
               <h2 className="mt-1 font-display text-xl font-bold">
                 {nextPlanned ? nextPlanned.session.title : 'No Active Training Plan'}
