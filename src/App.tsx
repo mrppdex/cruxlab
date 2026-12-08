@@ -4,6 +4,7 @@ import { AuthDialog } from './components/AuthDialog';
 import { CoachView } from './components/CoachView';
 import { CompetitionPrepView } from './components/CompetitionPrepView';
 import { DashboardView } from './components/DashboardView';
+import { HelpGlossaryView } from './components/HelpGlossaryView';
 import { Layout, type AppTabId } from './components/Layout';
 import { PlanStudioView } from './components/PlanStudioView';
 import { ProfileSafetyView } from './components/ProfileSafetyView';
@@ -15,9 +16,14 @@ import {
   applyCrossAppToSafety,
   evaluateCruxlabHandoffNotes,
   normalizeCruxlabSessionToLoadEvent,
+  resolveCrossLabOptions,
   summarizeCrossAppForCruxlab,
 } from './lib/crossAppCoach';
-import { registerCruxLabSyncHooks, useClimbingStore } from './store/useClimbingStore';
+import {
+  getClimbingStoreState,
+  registerCruxLabSyncHooks,
+  useClimbingStore,
+} from './store/useClimbingStore';
 import type { CrossAppContextSummary } from './types/climbing';
 
 const VALID_TABS: ReadonlySet<AppTabId> = new Set([
@@ -28,6 +34,7 @@ const VALID_TABS: ReadonlySet<AppTabId> = new Set([
   'profile',
   'competition',
   'research',
+  'help',
 ]);
 
 function readTabFromHash(): AppTabId {
@@ -60,8 +67,22 @@ export default function App() {
       },
       onSessionCompleted: (session, athlete, latestReadiness) => {
         if (!cloudSync.getStatus().user) return;
+        const { crossLabSettings } = getClimbingStoreState();
+        if (
+          !crossLabSettings.crossAppAgentEnabled &&
+          !crossLabSettings.includeFieldworkLoad &&
+          !crossLabSettings.includeBiegatakLoad
+        ) {
+          return;
+        }
         const ev = normalizeCruxlabSessionToLoadEvent(session, athlete);
-        const notes = evaluateCruxlabHandoffNotes(session, ev, latestReadiness);
+        const notes = crossLabSettings.crossAppAgentEnabled
+          ? evaluateCruxlabHandoffNotes(session, ev, latestReadiness).filter((n) => {
+              if (n.toApp === 'fieldwork' && !crossLabSettings.includeFieldworkLoad) return false;
+              if (n.toApp === 'biegatak' && !crossLabSettings.includeBiegatakLoad) return false;
+              return true;
+            })
+          : [];
         void cloudSync.pushLoadEvents([ev]).then(async () => {
           for (const n of notes) {
             await cloudSync.createPeerNote(n);
@@ -71,6 +92,10 @@ export default function App() {
       },
       onReadinessLogged: (entry) => {
         if (!cloudSync.getStatus().user || entry.fingerStiffness > 2) return;
+        const { crossLabSettings } = getClimbingStoreState();
+        if (!crossLabSettings.crossAppAgentEnabled || !crossLabSettings.includeFieldworkLoad) {
+          return;
+        }
         void cloudSync
           .createPeerNote({
             fromApp: 'cruxlab',
@@ -105,8 +130,13 @@ export default function App() {
   }, []);
 
   const crossSummary = useMemo(
-    () => summarizeCrossAppForCruxlab(crossAppContext),
-    [crossAppContext],
+    () =>
+      summarizeCrossAppForCruxlab(
+        crossAppContext,
+        Date.now(),
+        resolveCrossLabOptions(store.crossLabSettings),
+      ),
+    [crossAppContext, store.crossLabSettings],
   );
 
   const safety = useMemo(() => {
@@ -183,6 +213,7 @@ export default function App() {
         )}
         {activeTab === 'competition' && <CompetitionPrepView />}
         {activeTab === 'research' && <ResearchLibraryView />}
+        {activeTab === 'help' && <HelpGlossaryView />}
       </Layout>
 
       <AuthDialog

@@ -5,7 +5,10 @@
  */
 
 import { computeEwmaAcwrSeries } from '../engine/loadModel';
-import { summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import {
+  resolveCrossLabOptions,
+  summarizeCrossAppForCruxlab,
+} from '../lib/crossAppCoach';
 import type { AthleteProfile, Discipline } from '../types/climbing';
 import type {
   CoachRuntimeContext,
@@ -128,7 +131,12 @@ export function selectCoachSkills(
 
   const discipline = resolveAthleteDiscipline(context);
   const ageGroup = resolveAthleteAgeGroup(context.athlete.age);
-  const crossSummary = summarizeCrossAppForCruxlab(context.crossAppContext);
+  const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
+  const crossSummary = summarizeCrossAppForCruxlab(
+    context.crossAppContext,
+    Date.now(),
+    resolveCrossLabOptions(context.crossLabSettings),
+  );
   const latestReadiness =
     context.readinessLogs.length > 0
       ? context.readinessLogs[context.readinessLogs.length - 1]
@@ -204,14 +212,16 @@ export function selectCoachSkills(
     selected.add('load_periodization');
   }
 
-  // 4. Cross-app blog-universe coordination routing
-  const hasCrossAppAlerts =
-    crossSummary.fieldworkFingerFatigue48h ||
-    crossSummary.fieldworkUpperFatigue48h ||
-    crossSummary.biegatakSystemicFatigue48h ||
-    crossSummary.activePeerNotes.length > 0;
-  if (mentionsCrossApp || hasCrossAppAlerts) {
-    selected.add('cross_app_coordination');
+  // 4. Cross-app blog-universe coordination routing (only when Cross-Lab AI Agent is enabled)
+  if (crossAppAgentEnabled) {
+    const hasCrossAppAlerts =
+      crossSummary.fieldworkFingerFatigue48h ||
+      crossSummary.fieldworkUpperFatigue48h ||
+      crossSummary.biegatakSystemicFatigue48h ||
+      crossSummary.activePeerNotes.length > 0;
+    if (mentionsCrossApp || hasCrossAppAlerts) {
+      selected.add('cross_app_coordination');
+    }
   }
 
   // 5. Progress analyst routing

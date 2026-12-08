@@ -29,7 +29,11 @@ import { computeGapAnalysis, computePillarScores } from '../engine/profiler';
 import { assessYouthAndFemaleSafety, computeReadinessScore } from '../engine/safetyGuardrails';
 import { formatBlockTiming } from '../engine/sessionLibrary';
 import type { CloudSyncStatus } from '../lib/cloudSync';
-import { applyCrossAppToSafety, summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import {
+  applyCrossAppToSafety,
+  resolveCrossLabOptions,
+  summarizeCrossAppForCruxlab,
+} from '../lib/crossAppCoach';
 import type {
   ClimbingStoreState,
   CrossAppContextSummary,
@@ -169,8 +173,13 @@ export function DashboardView({
   const latestLoad = loadSeries[loadSeries.length - 1];
 
   const crossSummary = useMemo(
-    () => summarizeCrossAppForCruxlab(crossAppContext),
-    [crossAppContext],
+    () =>
+      summarizeCrossAppForCruxlab(
+        crossAppContext,
+        Date.now(),
+        resolveCrossLabOptions(store.crossLabSettings),
+      ),
+    [crossAppContext, store.crossLabSettings],
   );
 
   const safety = useMemo(

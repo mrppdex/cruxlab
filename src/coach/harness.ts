@@ -10,7 +10,10 @@
  */
 
 import { formatBoulderAndLead } from '../engine/grades';
-import { summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import {
+  resolveCrossLabOptions,
+  summarizeCrossAppForCruxlab,
+} from '../lib/crossAppCoach';
 import type {
   CoachingAppId,
   CrossAppContextSummary,
@@ -66,6 +69,9 @@ function createTurnContext(base: CoachRuntimeContext): CoachRuntimeContext {
     get crossAppContext() {
       return crossAppContext;
     },
+    get crossLabSettings() {
+      return base.crossLabSettings;
+    },
     logReadiness(entry) {
       const updated = base.logReadiness(entry);
       if (updated) {
@@ -118,7 +124,12 @@ export function buildCoachSystemPrompt(
   );
   const latestReadiness =
     readinessLogs.length > 0 ? readinessLogs[readinessLogs.length - 1] : null;
-  const crossSummary = summarizeCrossAppForCruxlab(context.crossAppContext);
+  const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
+  const crossSummary = summarizeCrossAppForCruxlab(
+    context.crossAppContext,
+    Date.now(),
+    resolveCrossLabOptions(context.crossLabSettings),
+  );
 
   const disciplineDirective =
     discipline === 'boulder'
@@ -141,10 +152,16 @@ export function buildCoachSystemPrompt(
     latestReadiness
       ? `Latest Readiness (${latestReadiness.date}): ${latestReadiness.score}/100 (${latestReadiness.readinessZone.toUpperCase()}, finger stiffness ${latestReadiness.fingerStiffness}/5)`
       : 'Latest Readiness: none logged yet',
-    crossSummary.available
-      ? `Cross-Lab Sync: Fieldwork 48h=${crossSummary.fieldwork48h.length} (finger=${crossSummary.maxFieldworkFinger48h}/100, upper=${crossSummary.maxFieldworkUpper48h}/100), BiegaTak 48h=${crossSummary.biegatak48h.length} (lower=${crossSummary.maxBiegatakLower48h}/100), active peer notes=${crossSummary.activePeerNotes.length}`
-      : 'Cross-Lab Sync: offline or not yet synced',
+    !crossAppAgentEnabled
+      ? 'Cross-Lab AI Agent: disabled in settings (do not attempt to contact Fieldwork or BiegaTak)'
+      : crossSummary.available
+        ? `Cross-Lab Sync: Fieldwork 48h=${crossSummary.fieldwork48h.length} (finger=${crossSummary.maxFieldworkFinger48h}/100, upper=${crossSummary.maxFieldworkUpper48h}/100), BiegaTak 48h=${crossSummary.biegatak48h.length} (lower=${crossSummary.maxBiegatakLower48h}/100), active peer notes=${crossSummary.activePeerNotes.length}`
+        : 'Cross-Lab Sync: offline or not yet synced',
   ];
+
+  const crossLabDirective = crossAppAgentEnabled
+    ? '4. Cross-Lab Coordination: Check Fieldwork & BiegaTak load/notes with `get_cross_app_context` when relevant, autoregulate sessions with `apply_session_autoregulation`, acknowledge handled peer notes with `acknowledge_peer_coach_note`, and send concise handoffs via `leave_peer_coach_note` when climbing produces high finger/upper/systemic strain.'
+    : '4. Cross-Lab Coordination: Cross-Lab AI Agent is currently DISABLED in user settings. Focus strictly on CruxLab climbing telemetry and do not claim to send or read peer notes from Fieldwork or BiegaTak.';
 
   return [
     'You are CruxLab AI Coach, an evidence-based climbing performance & sports-science coach.',
@@ -157,7 +174,7 @@ export function buildCoachSystemPrompt(
     '1. IOC 2023 REDs Rule (Mountjoy et al. 2023): NEVER prescribe weight loss, caloric deficits, cutting weight, fat loss, or fasted training. Focus strictly on adequate fueling, energy availability, strength, and movement efficiency.',
     `2. Discipline Fidelity: ${disciplineDirective}`,
     `3. Age-Group Safety: ${ageDirective}`,
-    '4. Cross-Lab Coordination: Check Fieldwork & BiegaTak load/notes with `get_cross_app_context` when relevant, autoregulate sessions with `apply_session_autoregulation`, acknowledge handled peer notes with `acknowledge_peer_coach_note`, and send concise handoffs via `leave_peer_coach_note` when climbing produces high finger/upper/systemic strain.',
+    crossLabDirective,
     '5. Tool Use & Clarity: Use tools to inspect real data or apply updates rather than guessing. Keep replies concise, actionable, and grounded in tool outputs.',
     '',
     'ACTIVE COACHING SKILLS:',
@@ -257,8 +274,11 @@ async function runLocalFallbackCoach(
     };
   }
 
+  const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
+
   // 2. Acknowledge peer coach note
   const wantsAck =
+    crossAppAgentEnabled &&
     /\b(ack|acknowledge|dismiss|clear|mark.+read|resolved)\b/.test(lower) &&
     /\b(note|notes|handoff|warning|alert|fieldwork|biegatak)\b/.test(lower);
   if (wantsAck) {
@@ -280,6 +300,7 @@ async function runLocalFallbackCoach(
 
   // 3. Send/leave peer coach note to Fieldwork or BiegaTak
   const wantsSendNote =
+    crossAppAgentEnabled &&
     /\b(tell|notify|warn|send|leave|message|alert|ping|handoff|let .+ know)\b/.test(lower) &&
     /\b(fieldwork|biegatak|strength lab|running lab|run coach|strength coach)\b/.test(lower);
   if (wantsSendNote) {
@@ -322,6 +343,7 @@ async function runLocalFallbackCoach(
 
   // 4. Check cross-app context (Fieldwork / BiegaTak)
   const asksCrossApp =
+    crossAppAgentEnabled &&
     /\b(fieldwork|biegatak|cross-?app|cross-?lab|peer note|handoff|running load|strength load|other app|synced)\b/.test(
       lower,
     ) && !wantsAck;
@@ -376,7 +398,7 @@ async function runLocalFallbackCoach(
       lower,
     )
   ) {
-    if (context.crossAppContext && !asksCrossApp) {
+    if (crossAppAgentEnabled && context.crossAppContext && !asksCrossApp) {
       await invoke('get_cross_app_context', { refresh: false });
     }
     if (context.activePlan) {
@@ -474,8 +496,12 @@ async function runLocalFallbackCoach(
       await invoke('get_active_plan_summary', {});
     } else {
       await invoke('get_athlete_telemetry', { includePillarDetails: true });
-      if (context.crossAppContext) {
-        const crossSummary = summarizeCrossAppForCruxlab(context.crossAppContext);
+      if (crossAppAgentEnabled && context.crossAppContext) {
+        const crossSummary = summarizeCrossAppForCruxlab(
+          context.crossAppContext,
+          Date.now(),
+          resolveCrossLabOptions(context.crossLabSettings),
+        );
         if (
           crossSummary.activePeerNotes.length > 0 ||
           crossSummary.fieldworkFingerFatigue48h ||
@@ -674,6 +700,16 @@ export async function runCoachTurn({
   let mutatedState = false;
   const boundedRounds = Math.max(1, Math.min(5, Math.round(maxRounds) || 5));
 
+  const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
+  const activeTools = crossAppAgentEnabled
+    ? COACH_TOOL_DEFINITIONS
+    : COACH_TOOL_DEFINITIONS.filter(
+        (t) =>
+          t.function.name !== 'get_cross_app_context' &&
+          t.function.name !== 'acknowledge_peer_coach_note' &&
+          t.function.name !== 'leave_peer_coach_note',
+      );
+
   try {
     let finalReply = '';
 
@@ -682,7 +718,7 @@ export async function runCoachTurn({
         apiKey: trimmedKey,
         settings,
         messages,
-        tools: COACH_TOOL_DEFINITIONS,
+        tools: activeTools,
         temperature: 0.35,
         maxTokens: 900,
         signal,

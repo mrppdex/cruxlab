@@ -333,6 +333,15 @@ export interface CompetitionSimResult {
   keyInsights: string[];
 }
 
+export interface CrossLabSettings {
+  /** Enables/disables the Cross-Lab AI Agent (cross_app_coordination skill, cross-lab tools, and peer handoff notes). */
+  crossAppAgentEnabled: boolean;
+  /** Enables/disables factoring Fieldwork (strength/Beastmaker) load & notes into CruxLab. */
+  includeFieldworkLoad: boolean;
+  /** Enables/disables factoring BiegaTak (running) load & notes into CruxLab. */
+  includeBiegatakLoad: boolean;
+}
+
 export interface ClimbingStoreState {
   theme: ThemeMode;
   gradeScale: GradeScale;
@@ -342,6 +351,7 @@ export interface ClimbingStoreState {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
+  crossLabSettings: CrossLabSettings;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -355,6 +365,7 @@ export interface ClimbingStoreState {
   syncPreferredTrainingDays: (days: number[], syncAthleteAndPlan?: boolean) => void;
   regeneratePlan: () => void;
   togglePlannedSessionCompleted: (weekNumber: number, sessionId: string) => void;
+  updateCrossLabSettings: (patch: Partial<CrossLabSettings>) => void;
   resetToDemo: () => void;
 }
 

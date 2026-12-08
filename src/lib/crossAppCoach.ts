@@ -4,6 +4,7 @@ import type {
   CrossAppContextSummary,
   CrossAppLoadEvent,
   CrossAppPeerNote,
+  CrossLabSettings,
   CruxLabCrossAppSummary,
   DailyReadiness,
   SafetyAssessment,
@@ -214,6 +215,12 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
       remote.coachSettings,
       rTs('coachSettings'),
     ),
+    crossLabSettings: lwwPick(
+      local.crossLabSettings,
+      lTs('crossLabSettings'),
+      remote.crossLabSettings,
+      rTs('crossLabSettings'),
+    ),
     coachHistory: mergedCoachHistory,
   };
 }
@@ -387,14 +394,39 @@ export function evaluateCruxlabHandoffNotes(
   return notes;
 }
 
+export interface SummarizeCrossAppOptions {
+  includeFieldwork?: boolean;
+  includeBiegatak?: boolean;
+  includePeerNotes?: boolean;
+}
+
+export function resolveCrossLabOptions(
+  settings?: Partial<CrossLabSettings> | null,
+): SummarizeCrossAppOptions {
+  return {
+    includeFieldwork: settings?.includeFieldworkLoad !== false,
+    includeBiegatak: settings?.includeBiegatakLoad !== false,
+    includePeerNotes: settings?.crossAppAgentEnabled !== false,
+  };
+}
+
 /**
  * Summarize synced Fieldwork & BiegaTak load and active peer notes for CruxLab.
  */
 export function summarizeCrossAppForCruxlab(
   crossAppContext: CrossAppContextSummary | null | undefined,
   nowMs = Date.now(),
+  options?: SummarizeCrossAppOptions,
 ): CruxLabCrossAppSummary {
-  if (!crossAppContext || typeof crossAppContext !== 'object') {
+  const includeFieldwork = options?.includeFieldwork !== false;
+  const includeBiegatak = options?.includeBiegatak !== false;
+  const includePeerNotes = options?.includePeerNotes !== false;
+
+  if (
+    !crossAppContext ||
+    typeof crossAppContext !== 'object' ||
+    (!includeFieldwork && !includeBiegatak && !includePeerNotes)
+  ) {
     return {
       available: false,
       fieldwork48h: [],
@@ -438,7 +470,7 @@ export function summarizeCrossAppForCruxlab(
     const ts = Date.parse(ev.occurred_at ?? ev.occurredAt ?? '');
     if (!Number.isFinite(ts) || ts < cutoff7d || ts > nowMs + 6 * 3600 * 1000) continue;
 
-    if (source === 'fieldwork') {
+    if (source === 'fieldwork' && includeFieldwork) {
       fieldwork7d.push(ev);
       if (ts >= cutoff48h) {
         fieldwork48h.push(ev);
@@ -451,7 +483,7 @@ export function summarizeCrossAppForCruxlab(
           Number(ev.upper_body_load ?? ev.upperBodyLoad ?? 0),
         );
       }
-    } else if (source === 'biegatak') {
+    } else if (source === 'biegatak' && includeBiegatak) {
       biegatak7d.push(ev);
       if (ts >= cutoff48h) {
         biegatak48h.push(ev);
@@ -469,8 +501,15 @@ export function summarizeCrossAppForCruxlab(
   const fieldworkFingerFatigue48h = maxFieldworkFinger48h >= 45;
   const fieldworkUpperFatigue48h = maxFieldworkUpper48h >= 65;
 
-  const activePeerNotes = Array.isArray(crossAppContext.activePeerNotes)
+  const rawPeerNotes = Array.isArray(crossAppContext.activePeerNotes)
     ? crossAppContext.activePeerNotes
+    : [];
+  const activePeerNotes = includePeerNotes
+    ? rawPeerNotes.filter((n) => {
+        if (n.from_app === 'fieldwork' && !includeFieldwork) return false;
+        if (n.from_app === 'biegatak' && !includeBiegatak) return false;
+        return true;
+      })
     : [];
   const highPriorityNote =
     activePeerNotes.find(

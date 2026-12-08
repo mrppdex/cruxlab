@@ -6,6 +6,7 @@ import {
   CalendarRange,
   Cloud,
   Compass,
+  HelpCircle,
   Moon,
   ShieldCheck,
   Sun,
@@ -24,7 +25,8 @@ export type AppTabId =
   | 'analytics'
   | 'profile'
   | 'competition'
-  | 'research';
+  | 'research'
+  | 'help';
 
 export interface LayoutProps {
   activeTab: AppTabId;
@@ -48,6 +50,7 @@ const NAV_TABS: { id: AppTabId; label: string; shortLabel: string; icon: typeof 
   { id: 'profile', label: 'Profile & Safety', shortLabel: 'Safety', icon: ShieldCheck },
   { id: 'competition', label: 'Comp Prep', shortLabel: 'Comp', icon: Trophy },
   { id: 'research', label: 'Research Base', shortLabel: 'Research', icon: BookOpen },
+  { id: 'help', label: 'Help & Glossary', shortLabel: 'Help', icon: HelpCircle },
 ];
 
 const GRADE_SCALES: { value: GradeScale; label: string }[] = [

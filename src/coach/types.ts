@@ -4,6 +4,7 @@ import type {
   CoachingAppId,
   CrossAppContextSummary,
   CrossAppPeerNote,
+  CrossLabSettings,
   DailyReadiness,
   Discipline,
   GradeScale,
@@ -114,6 +115,7 @@ export interface CoachRuntimeContext {
   readonly activePlan: TrainingPlan | null;
   readonly gradeScale: GradeScale;
   readonly crossAppContext: CrossAppContextSummary | null;
+  readonly crossLabSettings?: CrossLabSettings;
 
   logReadiness: (entry: Omit<DailyReadiness, 'score' | 'readinessZone'>) => DailyReadiness;
   addSessionLog: (log: Omit<SessionLog, 'id' | 'srpe' | 'fingerLoadIndex'>) => void;

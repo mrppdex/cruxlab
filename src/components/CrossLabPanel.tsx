@@ -10,7 +10,8 @@ import {
   Send,
 } from 'lucide-react';
 import { cloudSync, type CloudSyncStatus } from '../lib/cloudSync';
-import { summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import { resolveCrossLabOptions, summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import { useClimbingStore } from '../store/useClimbingStore';
 import type {
   CoachingAppId,
   CrossAppContextSummary,
@@ -28,6 +29,7 @@ export function CrossLabPanel({
   crossAppContext,
   onOpenAuth,
 }: CrossLabPanelProps) {
+  const { crossLabSettings } = useClimbingStore();
   const [targetApp, setTargetApp] = useState<Exclude<CoachingAppId, 'cruxlab'>>('fieldwork');
   const [category, setCategory] = useState<CrossAppPeerNote['category']>('fatigue_warning');
   const [priority, setPriority] = useState<CrossAppPeerNote['priority']>('medium');
@@ -36,7 +38,11 @@ export function CrossLabPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [sentNotice, setSentNotice] = useState<string | null>(null);
 
-  const summary = summarizeCrossAppForCruxlab(crossAppContext);
+  const summary = summarizeCrossAppForCruxlab(
+    crossAppContext,
+    Date.now(),
+    resolveCrossLabOptions(crossLabSettings),
+  );
 
   if (!cloudStatus.user) {
     return (
@@ -124,53 +130,89 @@ export function CrossLabPanel({
 
       {/* 48h / 7d Load Cards from Peer Labs */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5">
+        <div
+          className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5 ${
+            !crossLabSettings.includeFieldworkLoad ? 'opacity-65' : ''
+          }`}
+        >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
               <Dumbbell className="h-3.5 w-3.5 text-[var(--accent-boulder)]" aria-hidden="true" />
               Fieldwork (Strength &amp; Beastmaker)
             </span>
-            <span className="font-mono-telemetry text-[11px] text-[var(--text-muted)]">
-              {summary.fieldwork48h.length} in 48h · {summary.fieldwork7d.length} in 7d
-            </span>
+            {crossLabSettings.includeFieldworkLoad ? (
+              <span className="font-mono-telemetry text-[11px] text-[var(--text-muted)]">
+                {summary.fieldwork48h.length} in 48h · {summary.fieldwork7d.length} in 7d
+              </span>
+            ) : (
+              <span className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono-telemetry text-[10px] uppercase text-[var(--text-muted)]">
+                Disabled
+              </span>
+            )}
           </div>
-          <div className="text-xs text-[var(--text-secondary)]">
-            Peak 48h finger load:{' '}
-            <strong className="font-mono-telemetry text-[var(--text-primary)]">
-              {summary.maxFieldworkFinger48h}/100
-            </strong>{' '}
-            · Upper:{' '}
-            <strong className="font-mono-telemetry text-[var(--text-primary)]">
-              {summary.maxFieldworkUpper48h}/100
-            </strong>
-          </div>
-          {summary.fieldwork48h[0]?.summary && (
-            <div className="text-[11px] text-[var(--text-muted)] truncate">
-              Latest: {summary.fieldwork48h[0].summary}
-            </div>
+          {crossLabSettings.includeFieldworkLoad ? (
+            <>
+              <div className="text-xs text-[var(--text-secondary)]">
+                Peak 48h finger load:{' '}
+                <strong className="font-mono-telemetry text-[var(--text-primary)]">
+                  {summary.maxFieldworkFinger48h}/100
+                </strong>{' '}
+                · Upper:{' '}
+                <strong className="font-mono-telemetry text-[var(--text-primary)]">
+                  {summary.maxFieldworkUpper48h}/100
+                </strong>
+              </div>
+              {summary.fieldwork48h[0]?.summary && (
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  Latest: {summary.fieldwork48h[0].summary}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)]">
+              Fieldwork cross-lab load is disabled in Settings.
+            </p>
           )}
         </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5">
+        <div
+          className={`rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-1.5 ${
+            !crossLabSettings.includeBiegatakLoad ? 'opacity-65' : ''
+          }`}
+        >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
               <Footprints className="h-3.5 w-3.5 text-[var(--accent-optimal)]" aria-hidden="true" />
               BiegaTak (Running Telemetry)
             </span>
-            <span className="font-mono-telemetry text-[11px] text-[var(--text-muted)]">
-              {summary.biegatak48h.length} in 48h · {summary.biegatak7d.length} in 7d
-            </span>
+            {crossLabSettings.includeBiegatakLoad ? (
+              <span className="font-mono-telemetry text-[11px] text-[var(--text-muted)]">
+                {summary.biegatak48h.length} in 48h · {summary.biegatak7d.length} in 7d
+              </span>
+            ) : (
+              <span className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono-telemetry text-[10px] uppercase text-[var(--text-muted)]">
+                Disabled
+              </span>
+            )}
           </div>
-          <div className="text-xs text-[var(--text-secondary)]">
-            Peak 48h lower-body load:{' '}
-            <strong className="font-mono-telemetry text-[var(--text-primary)]">
-              {summary.maxBiegatakLower48h}/100
-            </strong>
-          </div>
-          {summary.biegatak48h[0]?.summary && (
-            <div className="text-[11px] text-[var(--text-muted)] truncate">
-              Latest: {summary.biegatak48h[0].summary}
-            </div>
+          {crossLabSettings.includeBiegatakLoad ? (
+            <>
+              <div className="text-xs text-[var(--text-secondary)]">
+                Peak 48h lower-body load:{' '}
+                <strong className="font-mono-telemetry text-[var(--text-primary)]">
+                  {summary.maxBiegatakLower48h}/100
+                </strong>
+              </div>
+              {summary.biegatak48h[0]?.summary && (
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  Latest: {summary.biegatak48h[0].summary}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)]">
+              BiegaTak cross-lab load is disabled in Settings.
+            </p>
           )}
         </div>
       </div>
@@ -209,10 +251,11 @@ export function CrossLabPanel({
       )}
 
       {/* Send Coach Note to Peer Lab */}
-      <form
-        onSubmit={handleSendNote}
-        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2.5"
-      >
+      {crossLabSettings.crossAppAgentEnabled ? (
+        <form
+          onSubmit={handleSendNote}
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2.5"
+        >
         <div className="text-[11px] font-mono-telemetry uppercase tracking-wider text-[var(--text-muted)]">
           Send Coach Note to Peer Lab
         </div>
@@ -268,6 +311,11 @@ export function CrossLabPanel({
         </div>
         {sentNotice && <div className="text-xs text-[var(--accent-optimal)]">{sentNotice}</div>}
       </form>
+      ) : (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 text-xs text-[var(--text-muted)]">
+          Cross-Lab AI Agent handoffs are disabled in Settings. Enable it in AI Coach or Profile &amp; Safety to send or receive peer coach notes.
+        </div>
+      )}
     </section>
   );
 }

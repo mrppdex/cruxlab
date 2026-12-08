@@ -20,7 +20,11 @@ import {
   assessYouthAndFemaleSafety,
   computeReadinessScore,
 } from '../engine/safetyGuardrails';
-import { applyCrossAppToSafety, summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import {
+  applyCrossAppToSafety,
+  resolveCrossLabOptions,
+  summarizeCrossAppForCruxlab,
+} from '../lib/crossAppCoach';
 import type {
   CoachingAppId,
   CrossAppPeerNote,
@@ -450,7 +454,11 @@ export async function executeCoachTool(
       const latestReadiness =
         readinessLogs.length > 0 ? readinessLogs[readinessLogs.length - 1] : undefined;
       const baseSafety = assessYouthAndFemaleSafety(athlete, loadSeries, latestReadiness);
-      const crossSummary = summarizeCrossAppForCruxlab(crossAppContext);
+      const crossSummary = summarizeCrossAppForCruxlab(
+        crossAppContext,
+        Date.now(),
+        resolveCrossLabOptions(context.crossLabSettings),
+      );
       const safety = applyCrossAppToSafety(baseSafety, crossSummary);
 
       const latestBenchmark =
@@ -815,6 +823,14 @@ export async function executeCoachTool(
     }
 
     case 'get_cross_app_context': {
+      if (context.crossLabSettings?.crossAppAgentEnabled === false) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'Cross-Lab AI Agent is disabled in Settings.',
+          error: 'Cross-Lab AI Agent is currently disabled. Re-enable it in Coach or Profile Settings.',
+        };
+      }
       const shouldRefresh = args.refresh !== false;
       let rawCtx = context.crossAppContext;
       if (shouldRefresh) {
@@ -826,7 +842,11 @@ export async function executeCoachTool(
         }
       }
 
-      const summary = summarizeCrossAppForCruxlab(rawCtx);
+      const summary = summarizeCrossAppForCruxlab(
+        rawCtx,
+        Date.now(),
+        resolveCrossLabOptions(context.crossLabSettings),
+      );
       const flags: string[] = [];
       if (summary.fieldworkFingerFatigue48h) {
         flags.push(`Fieldwork finger ${summary.maxFieldworkFinger48h}/100`);
@@ -888,6 +908,14 @@ export async function executeCoachTool(
     }
 
     case 'acknowledge_peer_coach_note': {
+      if (context.crossLabSettings?.crossAppAgentEnabled === false) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'Cross-Lab AI Agent is disabled in Settings.',
+          error: 'Cross-Lab AI Agent is currently disabled.',
+        };
+      }
       const noteId = String(args.noteId || '').trim();
       if (!noteId) {
         return {
@@ -907,6 +935,14 @@ export async function executeCoachTool(
     }
 
     case 'leave_peer_coach_note': {
+      if (context.crossLabSettings?.crossAppAgentEnabled === false) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'Cross-Lab AI Agent is disabled in Settings.',
+          error: 'Cross-Lab AI Agent is currently disabled.',
+        };
+      }
       const toApp = String(args.toApp || '').trim().toLowerCase() as Exclude<
         CoachingAppId,
         'cruxlab'
@@ -917,6 +953,22 @@ export async function executeCoachTool(
           mutated: false,
           summary: `Invalid target app "${String(args.toApp || '')}".`,
           error: 'toApp must be "fieldwork" or "biegatak".',
+        };
+      }
+      if (toApp === 'fieldwork' && context.crossLabSettings?.includeFieldworkLoad === false) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'Fieldwork cross-lab integration is disabled in Settings.',
+          error: 'Fieldwork cross-lab load & handoffs are disabled in Settings.',
+        };
+      }
+      if (toApp === 'biegatak' && context.crossLabSettings?.includeBiegatakLoad === false) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'BiegaTak cross-lab integration is disabled in Settings.',
+          error: 'BiegaTak cross-lab load & handoffs are disabled in Settings.',
         };
       }
       const message = String(args.message || '').trim().slice(0, 600);
@@ -1022,7 +1074,11 @@ export async function executeCoachTool(
         baseReadiness = { ...defaultInput, ...computeReadinessScore(defaultInput) };
       }
 
-      const crossSummary = summarizeCrossAppForCruxlab(context.crossAppContext);
+      const crossSummary = summarizeCrossAppForCruxlab(
+        context.crossAppContext,
+        Date.now(),
+        resolveCrossLabOptions(context.crossLabSettings),
+      );
       let effectiveZone: DailyReadiness['readinessZone'] = baseReadiness.readinessZone;
       const crossAppFactors: string[] = [];
 

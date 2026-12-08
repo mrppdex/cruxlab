@@ -67,6 +67,8 @@ import type {
   CruxLabCrossAppSummary,
   TrainingGoal,
 } from '../types/climbing';
+import { CrossLabSettingsControls } from './CrossLabSettingsControls';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 export interface CoachViewProps {
   crossAppContext: CrossAppContextSummary | null;
@@ -111,7 +113,8 @@ export function CoachView({
   onRefreshCrossApp,
 }: CoachViewProps) {
   const store = useClimbingStore();
-  const { athlete, sessionLogs, readinessLogs, coachSettings, coachHistory } = store;
+  const { athlete, sessionLogs, readinessLogs, coachSettings, crossLabSettings, coachHistory } =
+    store;
 
   const [hasApiKey, setHasApiKey] = useState<boolean>(() =>
     Boolean(getStoredDeepSeekApiKey()),
@@ -219,12 +222,23 @@ export function CoachView({
               'Summarize my active mesocycle phase, EWMA ACWR load, and what to focus on in my next session.',
           };
 
+    const crossLabChips = crossLabSettings.crossAppAgentEnabled
+      ? [
+          {
+            label: 'Check Fieldwork & BiegaTak interference',
+            prompt:
+              'Check Fieldwork & BiegaTak fatigue interference over the last 48h and tell me if I need to adjust today.',
+          },
+          {
+            label: 'Send Fieldwork a 48h hang caution',
+            prompt:
+              'Send Fieldwork a note to skip heavy hangs and trim upper-body pulling for 48h after hard climbing.',
+          },
+        ]
+      : [];
+
     return [
-      {
-        label: 'Check Fieldwork & BiegaTak interference',
-        prompt:
-          'Check Fieldwork & BiegaTak fatigue interference over the last 48h and tell me if I need to adjust today.',
-      },
+      ...crossLabChips,
       {
         label: 'Audit limiters & next grade',
         prompt:
@@ -235,15 +249,10 @@ export function CoachView({
         prompt:
           "My fingers feel stiff today — log my readiness and auto-regulate today's session safely.",
       },
-      {
-        label: 'Send Fieldwork a 48h hang caution',
-        prompt:
-          'Send Fieldwork a note to skip heavy hangs and trim upper-body pulling for 48h after hard climbing.',
-      },
       disciplineChip,
       ageChip,
     ];
-  }, [primaryDiscipline, safety.isMasters, safety.isYouth]);
+  }, [primaryDiscipline, safety.isMasters, safety.isYouth, crossLabSettings.crossAppAgentEnabled]);
 
   const handleRefreshCrossAppClick = useCallback(async () => {
     setRefreshingCrossApp(true);
@@ -363,6 +372,9 @@ export function CoachView({
       },
       get crossAppContext() {
         return crossAppRef.current;
+      },
+      get crossLabSettings() {
+        return getClimbingStoreState().crossLabSettings;
       },
       logReadiness(entry) {
         getClimbingStoreState().logReadiness(entry);
@@ -628,48 +640,78 @@ export function CoachView({
 
           <span
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono-telemetry ${
-              crossSummary.fieldworkFingerFatigue48h || crossSummary.fieldworkUpperFatigue48h
-                ? 'border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-semibold'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
+              !crossLabSettings.includeFieldworkLoad
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)] line-through decoration-[var(--text-muted)]/60'
+                : crossSummary.fieldworkFingerFatigue48h || crossSummary.fieldworkUpperFatigue48h
+                  ? 'border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-semibold'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
             }`}
           >
             <Dumbbell className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Fieldwork 48h: {crossSummary.available ? crossSummary.fieldwork48h.length : '—'}
-              {crossSummary.available && crossSummary.maxFieldworkFinger48h > 0
-                ? ` (Finger ${crossSummary.maxFieldworkFinger48h}/100)`
-                : ''}
+              {!crossLabSettings.includeFieldworkLoad
+                ? 'Fieldwork: Disabled'
+                : `Fieldwork 48h: ${crossSummary.available ? crossSummary.fieldwork48h.length : '—'}${
+                    crossSummary.available && crossSummary.maxFieldworkFinger48h > 0
+                      ? ` (Finger ${crossSummary.maxFieldworkFinger48h}/100)`
+                      : ''
+                  }`}
             </span>
           </span>
 
           <span
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono-telemetry ${
-              crossSummary.biegatakSystemicFatigue48h
-                ? 'border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-semibold'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
+              !crossLabSettings.includeBiegatakLoad
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)] line-through decoration-[var(--text-muted)]/60'
+                : crossSummary.biegatakSystemicFatigue48h
+                  ? 'border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] text-[var(--accent-warning)] font-semibold'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
             }`}
           >
             <Footprints className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              BiegaTak 48h: {crossSummary.available ? crossSummary.biegatak48h.length : '—'}
-              {crossSummary.available && crossSummary.maxBiegatakLower48h > 0
-                ? ` (Lower ${crossSummary.maxBiegatakLower48h}/100)`
-                : ''}
+              {!crossLabSettings.includeBiegatakLoad
+                ? 'BiegaTak: Disabled'
+                : `BiegaTak 48h: ${crossSummary.available ? crossSummary.biegatak48h.length : '—'}${
+                    crossSummary.available && crossSummary.maxBiegatakLower48h > 0
+                      ? ` (Lower ${crossSummary.maxBiegatakLower48h}/100)`
+                      : ''
+                  }`}
             </span>
           </span>
 
           <span
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono-telemetry ${
-              crossSummary.activePeerNotes.length > 0
-                ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)] font-semibold'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
+              !crossLabSettings.crossAppAgentEnabled
+                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
+                : crossSummary.activePeerNotes.length > 0
+                  ? 'border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] text-[var(--accent-boulder)] font-semibold'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
             }`}
           >
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Peer Notes: {crossSummary.activePeerNotes.length}
+              {crossLabSettings.crossAppAgentEnabled
+                ? `Peer Notes: ${crossSummary.activePeerNotes.length}`
+                : 'Cross-Lab AI Agent: Disabled'}
             </span>
           </span>
+
+          {/* Cross-Lab Connectivity & Load Toggles */}
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+            <div>
+              <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                Cross-Lab Connectivity &amp; Load Settings
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Independently enable or disable the Cross-Lab AI Agent and training load inputs from Fieldwork and BiegaTak.
+              </p>
+            </div>
+            <CrossLabSettingsControls
+              settings={crossLabSettings}
+              onChange={store.updateCrossLabSettings}
+            />
+          </div>
 
           {!cloudStatus.user && (
             <button
@@ -903,6 +945,22 @@ export function CoachView({
             </form>
           </div>
 
+          {/* Cross-Lab Connectivity & Load Toggles */}
+          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
+            <div>
+              <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
+                Cross-Lab Connectivity &amp; Load Settings
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Independently enable or disable the Cross-Lab AI Agent and training load inputs from Fieldwork and BiegaTak.
+              </p>
+            </div>
+            <CrossLabSettingsControls
+              settings={crossLabSettings}
+              onChange={store.updateCrossLabSettings}
+            />
+          </div>
+
           {!cloudStatus.user && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-4 py-3">
               <p className="text-xs text-[var(--text-primary)]">
@@ -1098,13 +1156,13 @@ export function CoachView({
                       }`}
                     >
                       <div
-                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed break-words ${
                           isUser
-                            ? 'bg-[var(--accent-lead)] text-white rounded-br-sm'
+                            ? 'bg-[var(--accent-lead)] text-white rounded-br-sm whitespace-pre-wrap'
                             : 'border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] rounded-bl-sm'
                         }`}
                       >
-                        {msg.content}
+                        {isUser ? msg.content : <MarkdownRenderer content={msg.content} />}
                       </div>
 
                       {/* Metadata Row */}

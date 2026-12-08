@@ -21,6 +21,7 @@ import type {
   AthleteProfile,
   BenchmarkTest,
   ClimbingStoreState,
+  CrossLabSettings,
   DailyReadiness,
   Discipline,
   GradeScale,
@@ -42,6 +43,26 @@ const VALID_COACH_MODELS: ReadonlySet<CoachModelId> = new Set([
   'custom',
 ]);
 const DEFAULT_COACH_SETTINGS: CoachSettings = { model: 'deepseek-chat' };
+export const DEFAULT_CROSS_LAB_SETTINGS: CrossLabSettings = {
+  crossAppAgentEnabled: true,
+  includeFieldworkLoad: true,
+  includeBiegatakLoad: true,
+};
+
+function sanitizeCrossLabSettings(raw: unknown): CrossLabSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_CROSS_LAB_SETTINGS };
+  }
+  const src = raw as Record<string, unknown>;
+  return {
+    crossAppAgentEnabled:
+      typeof src.crossAppAgentEnabled === 'boolean' ? src.crossAppAgentEnabled : true,
+    includeFieldworkLoad:
+      typeof src.includeFieldworkLoad === 'boolean' ? src.includeFieldworkLoad : true,
+    includeBiegatakLoad:
+      typeof src.includeBiegatakLoad === 'boolean' ? src.includeBiegatakLoad : true,
+  };
+}
 
 function normalizeDiscipline(raw: unknown, fallback: Discipline = 'combined'): Discipline {
   if (raw === 'boulder' || raw === 'lead' || raw === 'combined') {
@@ -173,6 +194,7 @@ export interface PersistedData {
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
   coachSettings: CoachSettings;
+  crossLabSettings: CrossLabSettings;
   coachHistory: CoachMessage[];
 }
 
@@ -244,6 +266,7 @@ function createDemoData(): PersistedData {
     activeGoal,
     activePlan,
     coachSettings: { ...DEFAULT_COACH_SETTINGS },
+    crossLabSettings: { ...DEFAULT_CROSS_LAB_SETTINGS },
     coachHistory: [],
   };
 }
@@ -350,6 +373,7 @@ function migratePersistedData(
     : parsed.activePlan!;
 
   const coachSettings = sanitizeCoachSettings(parsed.coachSettings);
+  const crossLabSettings = sanitizeCrossLabSettings(parsed.crossLabSettings);
   const coachHistory = sanitizeCoachHistory(parsed.coachHistory);
 
   return {
@@ -370,6 +394,7 @@ function migratePersistedData(
     activeGoal,
     activePlan,
     coachSettings,
+    crossLabSettings,
     coachHistory,
   };
 }
@@ -580,6 +605,20 @@ const actions = {
         ...prev,
         coachSettings: merged,
         ...stampSections(prev, ['coachSettings']),
+      };
+    });
+  },
+
+  updateCrossLabSettings(patch: Partial<CrossLabSettings>): void {
+    setData((prev) => {
+      const merged = sanitizeCrossLabSettings({
+        ...prev.crossLabSettings,
+        ...patch,
+      });
+      return {
+        ...prev,
+        crossLabSettings: merged,
+        ...stampSections(prev, ['crossLabSettings']),
       };
     });
   },

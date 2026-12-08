@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Ruler,
+  Settings2,
   ShieldCheck,
   Sparkles,
   User,
@@ -17,7 +18,11 @@ import { ircraToGradeLabel } from '../engine/grades';
 import { computeEwmaAcwrSeries } from '../engine/loadModel';
 import { computeMaturityOffset } from '../engine/profiler';
 import { assessYouthAndFemaleSafety } from '../engine/safetyGuardrails';
-import { applyCrossAppToSafety, summarizeCrossAppForCruxlab } from '../lib/crossAppCoach';
+import {
+  applyCrossAppToSafety,
+  resolveCrossLabOptions,
+  summarizeCrossAppForCruxlab,
+} from '../lib/crossAppCoach';
 import type { ExtendedClimbingStoreState } from '../store/useClimbingStore';
 import type {
   AthleteProfile,
@@ -25,6 +30,7 @@ import type {
   Discipline,
 } from '../types/climbing';
 import { CitationBadge } from './CitationBadge';
+import { CrossLabSettingsControls } from './CrossLabSettingsControls';
 import { ProfileSetupWizard, type WizardCompletionPayload } from './ProfileSetupWizard';
 import { TermTooltip } from './TermTooltip';
 
@@ -85,8 +91,13 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
   const loadSeries = useMemo(() => computeEwmaAcwrSeries(sessionLogs), [sessionLogs]);
   const latestReadiness = readinessLogs[readinessLogs.length - 1];
   const crossSummary = useMemo(
-    () => summarizeCrossAppForCruxlab(crossAppContext),
-    [crossAppContext],
+    () =>
+      summarizeCrossAppForCruxlab(
+        crossAppContext,
+        Date.now(),
+        resolveCrossLabOptions(store.crossLabSettings),
+      ),
+    [crossAppContext, store.crossLabSettings],
   );
   const safety = useMemo(
     () => applyCrossAppToSafety(assessYouthAndFemaleSafety(draft, loadSeries, latestReadiness), crossSummary),
@@ -304,6 +315,28 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
           }}
         />
       )}
+
+      {/* Cross-Lab Connectivity & AI Agent Settings */}
+      <section className="telemetry-card p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="inline-flex items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider text-[var(--accent-lead)]">
+              <Settings2 className="h-4 w-4" aria-hidden="true" />
+              <span>Integration &amp; Agent Settings</span>
+            </div>
+            <h2 className="font-display text-lg font-bold">
+              Cross-Lab Connectivity &amp; Load Sources
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Control whether the Cross-Lab AI Agent is active and whether external training load from Fieldwork (strength) or BiegaTak (running) is factored into CruxLab.
+            </p>
+          </div>
+        </div>
+        <CrossLabSettingsControls
+          settings={store.crossLabSettings}
+          onChange={store.updateCrossLabSettings}
+        />
+      </section>
 
       {/* Age-Aware Safety Profile + Safeguard Rules */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
