@@ -359,14 +359,16 @@ function migratePersistedData(
     Boolean(parsed.activePlan?.goal?.discipline) &&
     parsed.activePlan!.goal.discipline !== activeGoal.discipline;
 
+  const isSztabOrchestrated = parsed.activePlan?.orchestratedMeta?.orchestratedBy === 'sztab';
   const shouldRebuildPlan =
     !parsed.activePlan ||
     parsed.planCopyVersion !== CURRENT_PLAN_COPY_VERSION ||
-    athleteMissingDays ||
-    goalMissingDays ||
-    planMissingDays ||
-    planDayCountMismatch ||
-    planDisciplineMismatch;
+    (!isSztabOrchestrated &&
+      (athleteMissingDays ||
+        goalMissingDays ||
+        planMissingDays ||
+        planDayCountMismatch ||
+        planDisciplineMismatch));
 
   const activePlan = shouldRebuildPlan
     ? buildInitialPlan(athlete, benchmarks, sessionLogs, readinessLogs, activeGoal)
@@ -924,6 +926,23 @@ const actions = {
       );
       return { ...prev, activePlan: nextPlan, ...stampSections(prev, ['activePlan']) };
     });
+  },
+
+  applyOrchestratedPlan(plan: TrainingPlan): void {
+    const now = Date.now();
+    const stampedPlan: TrainingPlan = {
+      ...plan,
+      orchestratedMeta: {
+        ...(plan.orchestratedMeta ?? { orchestratedBy: 'sztab', syncedAt: new Date(now).toISOString() }),
+        orchestratedBy: 'sztab',
+        syncedAt: plan.orchestratedMeta?.syncedAt || new Date(now).toISOString(),
+      },
+    };
+    setData((prev) => ({
+      ...prev,
+      activePlan: stampedPlan,
+      ...stampSections(prev, ['activePlan'], now),
+    }));
   },
 
   togglePlannedSessionCompleted(weekNumber: number, sessionId: string): void {

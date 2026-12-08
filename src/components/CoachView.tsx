@@ -69,6 +69,7 @@ import type {
 } from '../types/climbing';
 import { CrossLabSettingsControls } from './CrossLabSettingsControls';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { SztabStatusBar } from './SztabStatusBar';
 
 export interface CoachViewProps {
   crossAppContext: CrossAppContextSummary | null;
@@ -559,6 +560,8 @@ export function CoachView({
 
   return (
     <div className="space-y-4">
+      <SztabStatusBar plan={store.activePlan} />
+
       {/* Header & Mode Banner */}
       <section className="telemetry-card p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">

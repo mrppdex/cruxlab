@@ -32,6 +32,7 @@ import { useClimbingStore } from '../store/useClimbingStore';
 import { formatBoulderAndLead } from '../engine/grades';
 import { formatBlockTiming } from '../engine/sessionLibrary';
 import { CitationBadge } from './CitationBadge';
+import { SztabStatusBar } from './SztabStatusBar';
 import { TermTooltip } from './TermTooltip';
 import type {
   Discipline,
@@ -332,6 +333,8 @@ export function PlanStudioView() {
 
   return (
     <div className="space-y-6">
+      <SztabStatusBar plan={activePlan} />
+
       {/* Header & Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>

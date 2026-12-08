@@ -227,6 +227,17 @@ export interface SessionBlock {
   studyIds: string[];
 }
 
+export type SztabPriorityTier = 'primary_peak' | 'secondary_build' | 'maintenance' | 'excluded';
+
+export interface OrchestratedMeta {
+  orchestratedBy: 'sztab';
+  priorityTier?: SztabPriorityTier;
+  rationale?: string;
+  syncedAt: string;
+  directiveId?: string;
+  sessionDate?: string;
+}
+
 export interface PlannedSession {
   id: string;
   dayOfWeek: number;
@@ -242,6 +253,7 @@ export interface PlannedSession {
   safetyNotes: string[];
   studyIds: string[];
   completed?: boolean;
+  orchestratedMeta?: OrchestratedMeta;
 }
 
 export interface MicrocycleWeek {
@@ -267,6 +279,7 @@ export interface TrainingPlan {
   weeks: MicrocycleWeek[];
   banisterForecast: BanisterPoint[];
   safetySummary: SafetyAssessment;
+  orchestratedMeta?: OrchestratedMeta;
 }
 
 export type ResearchCategory =
@@ -364,6 +377,7 @@ export interface ClimbingStoreState {
   updateGoal: (patch: Partial<TrainingGoal>) => void;
   syncPreferredTrainingDays: (days: number[], syncAthleteAndPlan?: boolean) => void;
   regeneratePlan: () => void;
+  applyOrchestratedPlan: (plan: TrainingPlan) => void;
   togglePlannedSessionCompleted: (weekNumber: number, sessionId: string) => void;
   updateCrossLabSettings: (patch: Partial<CrossLabSettings>) => void;
   resetToDemo: () => void;
