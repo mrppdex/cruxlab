@@ -24,6 +24,7 @@ import type {
   TrainingPlan,
 } from '../types/climbing';
 import {
+  isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
   normalizeCruxlabSessionToLoadEvent,
 } from './crossAppCoach';
@@ -302,7 +303,7 @@ async function flushCrossAppQueue(): Promise<void> {
 async function backfillRecentUserSessions(): Promise<void> {
   if (!currentStatus.user) return;
   const snap = getCruxLabSyncSnapshot();
-  if (!snap.hasUserEdits) return;
+  if (!snap.hasUserEdits || isDemoCruxlabAthlete(snap.athlete)) return;
   const cutoffIso = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString().slice(0, 10);
   const recentCompleted = (snap.sessionLogs || [])
     .filter(

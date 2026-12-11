@@ -16,6 +16,7 @@ import { cloudSync, type CloudSyncStatus } from './lib/cloudSync';
 import {
   applyCrossAppToSafety,
   evaluateCruxlabHandoffNotes,
+  isDemoCruxlabAthlete,
   normalizeCruxlabSessionToLoadEvent,
   resolveCrossLabOptions,
   summarizeCrossAppForCruxlab,
@@ -69,6 +70,9 @@ export default function App() {
       },
       onSessionCompleted: (session, athlete, latestReadiness) => {
         if (!cloudSync.getStatus().user) return;
+        if (isDemoCruxlabAthlete(athlete) || String(session.id || '').startsWith('demo-')) {
+          return;
+        }
         const { crossLabSettings } = getClimbingStoreState();
         if (
           !crossLabSettings.crossAppAgentEnabled &&
@@ -94,7 +98,8 @@ export default function App() {
       },
       onReadinessLogged: (entry) => {
         if (!cloudSync.getStatus().user || entry.fingerStiffness > 2) return;
-        const { crossLabSettings } = getClimbingStoreState();
+        const { crossLabSettings, athlete } = getClimbingStoreState();
+        if (isDemoCruxlabAthlete(athlete)) return;
         if (!crossLabSettings.crossAppAgentEnabled || !crossLabSettings.includeFieldworkLoad) {
           return;
         }

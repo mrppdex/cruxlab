@@ -2,8 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCrossAppToSafety,
   evaluateCruxlabHandoffNotes,
+  hasLoggedCruxlabInjury,
+  isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
+  mirrorConfirmedMemoriesToShared,
   normalizeCruxlabSessionToLoadEvent,
+  readSharedMemories,
+  SHARED_MEMORIES_STORAGE_KEY,
   summarizeCrossAppForCruxlab,
 } from '../../lib/crossAppCoach';
 import { assessYouthAndFemaleSafety } from '../safetyGuardrails';
@@ -146,5 +151,97 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
     expect(merged.readinessLogs.length).toBe(2);
     expect(merged.activePlan.weeks[0].sessions[0].completed).toBe(true);
     expect(merged.activePlan.weeks[0].sessions[1].completed).toBe(true);
+  });
+
+  it('identifies demo athletes, filters non-injury strings, and skips demo- session handoff notes', () => {
+    expect(isDemoCruxlabAthlete(DEMO_ATHLETE)).toBe(true);
+    expect(isDemoCruxlabAthlete({ id: 'athlete-real-1' })).toBe(false);
+    expect(isDemoCruxlabAthlete(null)).toBe(false);
+
+    expect(hasLoggedCruxlabInjury('')).toBe(false);
+    expect(hasLoggedCruxlabInjury('No current pain')).toBe(false);
+    expect(hasLoggedCruxlabInjury('none')).toBe(false);
+    expect(hasLoggedCruxlabInjury('N/A')).toBe(false);
+    expect(hasLoggedCruxlabInjury('Healthy')).toBe(false);
+    expect(hasLoggedCruxlabInjury('Pain free.')).toBe(false);
+    expect(hasLoggedCruxlabInjury('Left ring A2 pulley soreness')).toBe(true);
+
+    const demoSession: SessionLog = {
+      id: 'demo-session-1',
+      date: '2026-12-07',
+      discipline: 'competition',
+      title: 'Demo Finals',
+      durationMin: 120,
+      rpe: 9.5,
+      srpe: 1140,
+      fingerLoadIndex: 350,
+      avgEdgeMm: 16,
+      gripType: 'full_crimp',
+      completed: true,
+    };
+    const lowReadiness: DailyReadiness = {
+      date: '2026-12-07',
+      sleepQuality: 2,
+      fingerStiffness: 1,
+      skinCondition: 3,
+      motivation: 3,
+      soreness: 2,
+      readinessZone: 'red',
+      score: 40,
+    };
+    expect(evaluateCruxlabHandoffNotes(demoSession, undefined, lowReadiness)).toEqual([]);
+  });
+
+  it('deduplicates shared memories by normalized fact', () => {
+    const storeMap = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMap.set(k, v),
+      removeItem: (k: string) => storeMap.delete(k),
+    };
+    (globalThis as any).window = { localStorage: fakeStorage };
+
+    try {
+      fakeStorage.setItem(
+        SHARED_MEMORIES_STORAGE_KEY,
+        JSON.stringify([
+          {
+            id: 'peer-1',
+            source: 'biegatak',
+            category: 'preference',
+            fact: '  Avoid   full crimp on 10mm edges  ',
+            createdAt: '2026-12-01T00:00:00Z',
+            updatedAt: '2026-12-01T00:00:00Z',
+          },
+          {
+            id: 'peer-2',
+            source: 'biegatak',
+            category: 'preference',
+            fact: 'avoid full crimp on 10mm edges',
+            createdAt: '2026-12-02T00:00:00Z',
+            updatedAt: '2026-12-02T00:00:00Z',
+          },
+        ]),
+      );
+
+      const read = readSharedMemories();
+      expect(read).toHaveLength(1);
+      expect(read[0].id).toBe('peer-2');
+
+      const mirrored = mirrorConfirmedMemoriesToShared([
+        {
+          id: 'cl-mem-1',
+          source: 'cruxlab',
+          category: 'preference',
+          fact: 'Avoid full crimp on 10mm edges',
+          createdAt: '2026-12-03T00:00:00Z',
+          updatedAt: '2026-12-03T00:00:00Z',
+        },
+      ]);
+      expect(mirrored).toHaveLength(1);
+      expect(mirrored[0].id).toBe('cl-mem-1');
+    } finally {
+      delete (globalThis as any).window;
+    }
   });
 });

@@ -418,11 +418,27 @@ export interface OutgoingPeerNote {
  * Evaluate completed CruxLab sessions and readiness to emit prioritized handoff notes
  * for Fieldwork and BiegaTak.
  */
+export function isDemoCruxlabAthlete(athlete?: { id?: string } | null): boolean {
+  return athlete?.id === 'athlete-maya-chen';
+}
+
+const NO_INJURY_PATTERN =
+  /^(?:no\s+(?:current\s+)?(?:pain|injur(?:y|ies))|none|n\/a|nil|healthy|pain[- ]?free|\-+)\.?$/i;
+
+export function hasLoggedCruxlabInjury(injuryNotes?: string | null): boolean {
+  const trimmed = String(injuryNotes ?? '').trim();
+  if (!trimmed) return false;
+  return !NO_INJURY_PATTERN.test(trimmed);
+}
+
 export function evaluateCruxlabHandoffNotes(
   session: SessionLog,
   loadEvent?: CrossAppLoadEvent,
   latestReadiness?: DailyReadiness,
 ): OutgoingPeerNote[] {
+  if (String(session?.id || '').startsWith('demo-')) {
+    return [];
+  }
   const ev = loadEvent || normalizeCruxlabSessionToLoadEvent(session);
   const notes: OutgoingPeerNote[] = [];
   const fingerLoad = ev.fingerLoad ?? 0;
@@ -951,13 +967,39 @@ export function writeCruxlabDecisionsToSharedCalendar(
   return next;
 }
 
+function normalizeMemoryFactKey(fact: string): string {
+  return String(fact || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function deduplicateMemoriesByFact(items: CoachMemoryItem[]): CoachMemoryItem[] {
+  const byFact = new Map<string, CoachMemoryItem>();
+  for (const item of items) {
+    if (!item || typeof item.fact !== 'string') continue;
+    const key = normalizeMemoryFactKey(item.fact);
+    if (!key) continue;
+    const prev = byFact.get(key);
+    if (
+      !prev ||
+      toTimestamp(item.updatedAt ?? item.createdAt) >= toTimestamp(prev.updatedAt ?? prev.createdAt)
+    ) {
+      byFact.set(key, item);
+    }
+  }
+  return [...byFact.values()].sort((a, b) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+  );
+}
+
 export function readSharedMemories(): CoachMemoryItem[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
     const raw = window.localStorage.getItem(SHARED_MEMORIES_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as CoachMemoryItem[]) : [];
+    return Array.isArray(parsed) ? deduplicateMemoriesByFact(parsed as CoachMemoryItem[]) : [];
   } catch {
     return [];
   }
@@ -983,9 +1025,7 @@ export function mirrorConfirmedMemoriesToShared(
     byId.set(m.id, m);
   }
 
-  const next = [...byId.values()].sort((a, b) =>
-    String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
-  );
+  const next = deduplicateMemoriesByFact([...byId.values()]);
 
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
