@@ -36,10 +36,15 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_DEEPSEEK_BASE_URL,
+  DEFAULT_GEMINI_BASE_URL,
   DEEPSEEK_MODELS,
+  GEMINI_MODELS,
+  getStoredApiKeyForProvider,
   getStoredDeepSeekApiKey,
+  getStoredGeminiApiKey,
+  resolveCoachProvider,
   resolveModelName,
-  testDeepSeekConnection,
+  testCoachConnection,
 } from '../coach/deepseek';
 import { runCoachTurn } from '../coach/harness';
 import { getCoachSkillById } from '../coach/skills';
@@ -47,6 +52,7 @@ import type {
   CoachGoalPatch,
   CoachMessage,
   CoachModelId,
+  CoachProvider,
   CoachRuntimeContext,
   CoachSkillId,
   DeepSeekTestResult,
@@ -63,6 +69,7 @@ import {
   useClimbingStore,
 } from '../store/useClimbingStore';
 import type {
+  CoachMemoryItem,
   CrossAppContextSummary,
   CruxLabCrossAppSummary,
   TrainingGoal,
@@ -117,10 +124,21 @@ export function CoachView({
   const { athlete, sessionLogs, readinessLogs, coachSettings, crossLabSettings, coachHistory } =
     store;
 
-  const [hasApiKey, setHasApiKey] = useState<boolean>(() =>
+  const activeProvider = resolveCoachProvider(coachSettings);
+  const [hasDeepSeekKey, setHasDeepSeekKey] = useState<boolean>(() =>
     Boolean(getStoredDeepSeekApiKey()),
   );
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() =>
+    Boolean(getStoredGeminiApiKey()),
+  );
+  const hasApiKey = activeProvider === 'gemini' ? hasGeminiKey : hasDeepSeekKey;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [memoryCandidates, setMemoryCandidates] = useState<
+    Array<{ id: string; category: CoachMemoryItem['category']; fact: string }>
+  >([]);
+  const [editingCandidateId, setEditingCandidateId] = useState<string | null>(null);
+  const [editingCandidateText, setEditingCandidateText] = useState('');
   const [keyInput, setKeyInput] = useState('');
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [keyStatus, setKeyStatus] = useState<{
@@ -153,8 +171,9 @@ export function CoachView({
   const promptInputId = useId();
 
   useEffect(() => {
-    return cloudSync.subscribeSecretChange((present) => {
-      setHasApiKey(present);
+    return cloudSync.subscribeSecretChange(() => {
+      setHasDeepSeekKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
     });
   }, []);
 
@@ -280,27 +299,34 @@ export function CoachView({
   const handleSaveApiKey = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = keyInput.trim();
+    const providerLabel = activeProvider === 'gemini' ? 'Gemini' : 'DeepSeek';
     if (!trimmed) {
-      setKeyStatus({ kind: 'error', text: 'Paste a DeepSeek API key before saving.' });
+      setKeyStatus({ kind: 'error', text: `Paste a ${providerLabel} API key before saving.` });
       return;
     }
     setSavingKey(true);
     setKeyStatus(null);
     setTestResult(null);
     try {
-      await cloudSync.saveDeepSeekKey(trimmed);
-      setHasApiKey(Boolean(getStoredDeepSeekApiKey()));
+      if (activeProvider === 'gemini') {
+        await cloudSync.saveGeminiKey(trimmed);
+      } else {
+        await cloudSync.saveDeepSeekKey(trimmed);
+      }
+      setHasDeepSeekKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
       setKeyInput('');
       setShowKeyInput(false);
       setKeyStatus({
         kind: 'ok',
         text: cloudStatus.user
-          ? 'API key saved locally and synced encrypted to your PAWEL-DOS vault.'
-          : 'API key saved locally on this device. Sign in to sync it encrypted with Fieldwork & BiegaTak.',
+          ? `${providerLabel} API key saved locally and synced encrypted to your PAWEL-DOS vault.`
+          : `${providerLabel} API key saved locally on this device. Sign in to sync it encrypted with Fieldwork & BiegaTak.`,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to sync API key to cloud.';
-      setHasApiKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasDeepSeekKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
       setKeyStatus({
         kind: 'error',
         text: `Saved locally, but cloud secret sync failed: ${msg}`,
@@ -311,22 +337,29 @@ export function CoachView({
   };
 
   const handleDeleteApiKey = async () => {
+    const providerLabel = activeProvider === 'gemini' ? 'Gemini' : 'DeepSeek';
     setSavingKey(true);
     setKeyStatus(null);
     setTestResult(null);
     try {
-      await cloudSync.deleteDeepSeekKey();
-      setHasApiKey(false);
+      if (activeProvider === 'gemini') {
+        await cloudSync.deleteGeminiKey();
+      } else {
+        await cloudSync.deleteDeepSeekKey();
+      }
+      setHasDeepSeekKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
       setKeyInput('');
       setKeyStatus({
         kind: 'ok',
         text: cloudStatus.user
-          ? 'API key removed from this device and encrypted cloud vault.'
-          : 'API key removed from this device.',
+          ? `${providerLabel} API key removed from this device and encrypted cloud vault.`
+          : `${providerLabel} API key removed from this device.`,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Cloud delete failed.';
-      setHasApiKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasDeepSeekKey(Boolean(getStoredDeepSeekApiKey()));
+      setHasGeminiKey(Boolean(getStoredGeminiApiKey()));
       setKeyStatus({
         kind: 'error',
         text: `Removed locally, but cloud secret delete failed: ${msg}`,
@@ -337,11 +370,11 @@ export function CoachView({
   };
 
   const handleTestConnection = async () => {
-    const candidateKey = keyInput.trim() || getStoredDeepSeekApiKey();
+    const candidateKey = keyInput.trim() || getStoredApiKeyForProvider(activeProvider);
     setTestingConn(true);
     setTestResult(null);
     try {
-      const res = await testDeepSeekConnection(candidateKey, coachSettings);
+      const res = await testCoachConnection(candidateKey, coachSettings);
       setTestResult(res);
     } finally {
       setTestingConn(false);
@@ -376,6 +409,9 @@ export function CoachView({
       },
       get crossLabSettings() {
         return getClimbingStoreState().crossLabSettings;
+      },
+      get coachMemories() {
+        return getClimbingStoreState().coachMemories;
       },
       logReadiness(entry) {
         getClimbingStoreState().logReadiness(entry);
@@ -478,7 +514,8 @@ export function CoachView({
 
       try {
         const liveState = getClimbingStoreState();
-        const apiKey = getStoredDeepSeekApiKey();
+        const provider = resolveCoachProvider(liveState.coachSettings);
+        const apiKey = getStoredApiKeyForProvider(provider);
         const result = await runCoachTurn({
           userMessage: text,
           history: liveState.coachHistory.map((m) => ({
@@ -502,9 +539,18 @@ export function CoachView({
         };
 
         getClimbingStoreState().appendCoachMessages([userMsg, assistantMsg]);
+        if (result.memoryCandidates && result.memoryCandidates.length > 0) {
+          setMemoryCandidates(
+            result.memoryCandidates.map((c, idx) => ({
+              id: `cand-${Date.now()}-${idx}`,
+              category: c.category,
+              fact: c.fact,
+            })),
+          );
+        }
         if (result.error) {
           setTurnNotice(
-            `DeepSeek fallback notice: ${result.error} Answered using Local Deterministic Coach.`,
+            `${provider === 'gemini' ? 'Gemini' : 'DeepSeek'} fallback notice: ${result.error} Answered using Local Deterministic Coach.`,
           );
         }
       } catch (err: unknown) {
@@ -542,8 +588,9 @@ export function CoachView({
     abortRef.current?.abort();
   };
 
+  const activeModelsList = activeProvider === 'gemini' ? GEMINI_MODELS : DEEPSEEK_MODELS;
   const selectedModelPreset =
-    DEEPSEEK_MODELS.find((m) => m.id === coachSettings.model) ?? DEEPSEEK_MODELS[0];
+    activeModelsList.find((m) => m.id === coachSettings.model) ?? activeModelsList[0];
 
   const disciplineBadgeLabel =
     primaryDiscipline === 'boulder'
@@ -732,42 +779,88 @@ export function CoachView({
       {/* Collapsible Coach Settings & BYOK Key Panel */}
       {settingsOpen && (
         <section
-          aria-label="Coach settings and DeepSeek API key"
+          aria-label="Coach settings and AI provider API keys"
           className="telemetry-card p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-[var(--accent-lead)]" aria-hidden="true" />
-                DeepSeek Model &amp; BYOK API Key
+                AI Provider, Model &amp; BYOK API Keys
               </h2>
               <p className="text-xs text-[var(--text-secondary)]">
-                Your API key stays in browser localStorage (
-                <code className="font-mono-telemetry text-[11px]">cruxlab.deepseekApiKey.v1</code>
-                ) and encrypted cloud vault when signed in. It is never stored in CruxLab training
-                state.
+                Your keys stay in browser localStorage (
+                <code className="font-mono-telemetry text-[11px]">
+                  {activeProvider === 'gemini' ? 'cruxlab.geminiApiKey.v1' : 'cruxlab.deepseekApiKey.v1'}
+                </code>
+                ) and encrypted cloud vault when signed in. Never stored in CruxLab training state.
               </p>
             </div>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-mono-telemetry font-semibold ${
-                hasApiKey
-                  ? 'border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
-              }`}
-            >
-              {hasApiKey ? 'Key Configured' : 'No Key Saved'}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-mono-telemetry font-semibold ${
+                  hasGeminiKey
+                    ? 'border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
+                }`}
+              >
+                Gemini: {hasGeminiKey ? 'Ready' : 'Not Set'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-mono-telemetry font-semibold ${
+                  hasDeepSeekKey
+                    ? 'border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-muted)]'
+                }`}
+              >
+                DeepSeek: {hasDeepSeekKey ? 'Ready' : 'Not Set'}
+              </span>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Model Configuration */}
+            {/* Provider & Model Configuration */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-3">
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-[var(--text-primary)]">
+                  AI Provider
+                </span>
+                <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                  {(['gemini', 'deepseek'] as CoachProvider[]).map((prov) => {
+                    const selected = activeProvider === prov;
+                    return (
+                      <button
+                        key={prov}
+                        type="button"
+                        onClick={() => {
+                          setTestResult(null);
+                          setKeyStatus(null);
+                          setKeyInput('');
+                          store.updateCoachSettings({
+                            provider: prov,
+                            model: prov === 'gemini' ? 'gemini-2.5-flash' : 'deepseek-chat',
+                            baseUrl: prov === 'gemini' ? DEFAULT_GEMINI_BASE_URL : DEFAULT_DEEPSEEK_BASE_URL,
+                          });
+                        }}
+                        className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[var(--accent-lead)] text-white shadow-xs'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {prov === 'gemini' ? 'Gemini' : 'DeepSeek'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="space-y-1.5">
                 <label
                   htmlFor={modelSelectId}
                   className="block text-xs font-semibold text-[var(--text-primary)]"
                 >
-                  DeepSeek Model
+                  {activeProvider === 'gemini' ? 'Gemini Model' : 'DeepSeek Model'}
                 </label>
                 <select
                   id={modelSelectId}
@@ -775,12 +868,13 @@ export function CoachView({
                   onChange={(e) => {
                     setTestResult(null);
                     store.updateCoachSettings({
+                      provider: activeProvider,
                       model: e.target.value as CoachModelId,
                     });
                   }}
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
                 >
-                  {DEEPSEEK_MODELS.map((preset) => (
+                  {activeModelsList.map((preset) => (
                     <option key={preset.id} value={preset.id}>
                       {preset.label} ({preset.id})
                     </option>
@@ -807,7 +901,7 @@ export function CoachView({
                       onChange={(e) =>
                         store.updateCoachSettings({ customModel: e.target.value })
                       }
-                      placeholder="e.g. deepseek-chat"
+                      placeholder={activeProvider === 'gemini' ? 'e.g. gemini-2.5-flash' : 'e.g. deepseek-chat'}
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
                     />
                   </div>
@@ -825,7 +919,7 @@ export function CoachView({
                       onChange={(e) =>
                         store.updateCoachSettings({ baseUrl: e.target.value })
                       }
-                      placeholder={DEFAULT_DEEPSEEK_BASE_URL}
+                      placeholder={activeProvider === 'gemini' ? DEFAULT_GEMINI_BASE_URL : DEFAULT_DEEPSEEK_BASE_URL}
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
                     />
                   </div>
@@ -843,7 +937,7 @@ export function CoachView({
                   htmlFor={apiKeyId}
                   className="block text-xs font-semibold text-[var(--text-primary)]"
                 >
-                  DeepSeek API Key (BYOK)
+                  {activeProvider === 'gemini' ? 'Gemini API Key (BYOK)' : 'DeepSeek API Key (BYOK)'}
                 </label>
                 <div className="relative flex items-center">
                   <input
@@ -855,7 +949,9 @@ export function CoachView({
                     placeholder={
                       hasApiKey
                         ? '•••••••••••••••• (enter new key to replace)'
-                        : 'sk-...'
+                        : activeProvider === 'gemini'
+                          ? 'AIza...'
+                          : 'sk-...'
                     }
                     className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-3 pr-9 py-2 text-xs font-mono-telemetry text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
                   />
@@ -1302,6 +1398,141 @@ export function CoachView({
             {turnNotice}
           </div>
         )}
+
+        {/* Opt-In "Save to Memory?" Candidates */}
+        {memoryCandidates.length > 0 && (
+          <div
+            aria-label="Save to Memory suggestions"
+            className="mx-4 mb-2 rounded-xl border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)]/50 px-3.5 py-2.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)]">
+              <span>Save to Memory? (Opt-in — never auto-saved)</span>
+              <button
+                type="button"
+                onClick={() => setMemoryCandidates([])}
+                className="text-[11px] font-normal text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Dismiss all
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              {memoryCandidates.map((cand) => {
+                const isEditing = editingCandidateId === cand.id;
+                return (
+                  <div
+                    key={cand.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono-telemetry text-[10px] uppercase text-[var(--text-secondary)]">
+                        {cand.category}
+                      </span>
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editingCandidateText}
+                          onChange={(e) => setEditingCandidateText(e.target.value)}
+                          className="flex-1 rounded border border-[var(--accent-lead)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-xs text-[var(--text-primary)] outline-none"
+                        />
+                      ) : (
+                        <span className="text-[var(--text-primary)] truncate" title={cand.fact}>
+                          {cand.fact}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const finalFact = (isEditing ? editingCandidateText : cand.fact).trim();
+                          if (finalFact) {
+                            store.addCoachMemory({ category: cand.category, fact: finalFact });
+                          }
+                          setEditingCandidateId(null);
+                          setMemoryCandidates((prev) => prev.filter((c) => c.id !== cand.id));
+                        }}
+                        className="rounded-md bg-[var(--accent-optimal)] px-2 py-0.5 text-[11px] font-semibold text-white hover:opacity-90 cursor-pointer"
+                      >
+                        Memorize
+                      </button>
+                      {!isEditing && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCandidateId(cand.id);
+                            setEditingCandidateText(cand.fact);
+                          }}
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditing) setEditingCandidateId(null);
+                          setMemoryCandidates((prev) => prev.filter((c) => c.id !== cand.id));
+                        }}
+                        className="rounded-md px-2 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent-risk)] cursor-pointer"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Saved Memories Drawer */}
+        <div className="mx-4 mb-2">
+          <button
+            type="button"
+            onClick={() => setMemoriesOpen((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            {memoriesOpen ? (
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>Saved Memories ({store.coachMemories.length})</span>
+          </button>
+          {memoriesOpen && (
+            <div className="mt-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-2.5 space-y-1.5">
+              {store.coachMemories.length === 0 ? (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  No confirmed memories yet. Share an injury, equipment, or schedule constraint and click Memorize.
+                </p>
+              ) : (
+                store.coachMemories.map((mem) => (
+                  <div
+                    key={mem.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono-telemetry text-[10px] uppercase text-[var(--text-secondary)]">
+                        {mem.category}
+                      </span>
+                      <span className="text-[var(--text-primary)] truncate" title={mem.fact}>
+                        {mem.fact}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => store.deleteCoachMemory(mem.id)}
+                      aria-label={`Delete memory: ${mem.fact}`}
+                      className="text-[var(--text-muted)] hover:text-[var(--accent-risk)] cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Composer Form */}
         <form

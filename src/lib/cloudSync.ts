@@ -55,6 +55,7 @@ const DEVICE_KEY = 'paweldos.deviceId';
 const CROSS_APP_CACHE_KEY = 'cruxlab.crossAppCache.v1';
 const CROSS_APP_QUEUE_KEY = 'cruxlab.crossAppQueue.v1';
 export const DEEPSEEK_KEY_STORAGE = 'cruxlab.deepseekApiKey.v1';
+export const GEMINI_KEY_STORAGE = 'cruxlab.geminiApiKey.v1';
 
 type Listener = (status: CloudSyncStatus) => void;
 type CrossAppListener = (ctx: CrossAppContextSummary | null) => void;
@@ -138,7 +139,33 @@ function writeStoredDeepSeekKey(apiKey: string): void {
   }
 }
 
-function emitSecretChange(hasKey: boolean): void {
+function readStoredGeminiKey(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.localStorage.getItem(GEMINI_KEY_STORAGE) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredGeminiKey(apiKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (apiKey) {
+      window.localStorage.setItem(GEMINI_KEY_STORAGE, apiKey);
+    } else {
+      window.localStorage.removeItem(GEMINI_KEY_STORAGE);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function hasAnyStoredCoachKey(): boolean {
+  return Boolean(readStoredDeepSeekKey() || readStoredGeminiKey());
+}
+
+function emitSecretChange(hasKey = hasAnyStoredCoachKey()): void {
   for (const fn of secretListeners) fn(hasKey);
 }
 
@@ -147,13 +174,19 @@ function stripSecretsForUpload(state: any): any {
   const copy = structuredClone(state);
   delete copy.apiKey;
   delete copy.token;
+  delete copy.deepseekApiKey;
+  delete copy.geminiApiKey;
   if (copy.runtimeConfig && typeof copy.runtimeConfig === 'object' && !Array.isArray(copy.runtimeConfig)) {
     delete copy.runtimeConfig.apiKey;
     delete copy.runtimeConfig.token;
+    delete copy.runtimeConfig.deepseekApiKey;
+    delete copy.runtimeConfig.geminiApiKey;
   }
   if (copy.coachSettings && typeof copy.coachSettings === 'object' && !Array.isArray(copy.coachSettings)) {
     delete copy.coachSettings.apiKey;
     delete copy.coachSettings.token;
+    delete copy.coachSettings.deepseekApiKey;
+    delete copy.coachSettings.geminiApiKey;
   }
   return copy;
 }
@@ -299,7 +332,7 @@ export const cloudSync = {
 
   subscribeSecretChange(fn: SecretListener): () => void {
     secretListeners.add(fn);
-    fn(Boolean(readStoredDeepSeekKey()));
+    fn(hasAnyStoredCoachKey());
     return () => secretListeners.delete(fn);
   },
 
@@ -316,35 +349,58 @@ export const cloudSync = {
     }
   },
 
-  async hydrateDeepSeekKey(): Promise<string> {
-    const localKey = readStoredDeepSeekKey();
+  async hydrateCoachSecrets(): Promise<{ deepseekApiKey: string; geminiApiKey: string }> {
+    const localDeepSeek = readStoredDeepSeekKey();
+    const localGemini = readStoredGeminiKey();
     if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-      return localKey;
+      return { deepseekApiKey: localDeepSeek, geminiApiKey: localGemini };
     }
     try {
       const res = await apiJson<{ secrets?: Record<string, any> }>('/api/sync/secrets?mode=decrypt');
-      const remoteKey =
+      const remoteDeepSeek =
         typeof res?.secrets?.deepseek_api_key === 'string'
           ? res.secrets.deepseek_api_key.trim()
           : '';
-      if (remoteKey) {
-        writeStoredDeepSeekKey(remoteKey);
-        emitSecretChange(true);
-        return remoteKey;
+      const remoteGemini =
+        typeof res?.secrets?.gemini_api_key === 'string'
+          ? res.secrets.gemini_api_key.trim()
+          : '';
+
+      const uploadPatch: Record<string, string> = {};
+      let finalDeepSeek = localDeepSeek;
+      let finalGemini = localGemini;
+
+      if (remoteDeepSeek) {
+        writeStoredDeepSeekKey(remoteDeepSeek);
+        finalDeepSeek = remoteDeepSeek;
+      } else if (localDeepSeek) {
+        uploadPatch.deepseek_api_key = localDeepSeek;
       }
-      if (localKey) {
+
+      if (remoteGemini) {
+        writeStoredGeminiKey(remoteGemini);
+        finalGemini = remoteGemini;
+      } else if (localGemini) {
+        uploadPatch.gemini_api_key = localGemini;
+      }
+
+      if (Object.keys(uploadPatch).length > 0) {
         await apiJson('/api/sync/secrets', {
           method: 'PUT',
-          body: JSON.stringify({ secrets: { deepseek_api_key: localKey } }),
+          body: JSON.stringify({ secrets: uploadPatch }),
         }).catch(() => {});
-        emitSecretChange(true);
-        return localKey;
       }
-      emitSecretChange(false);
-      return '';
+
+      emitSecretChange(Boolean(finalDeepSeek || finalGemini));
+      return { deepseekApiKey: finalDeepSeek, geminiApiKey: finalGemini };
     } catch {
-      return localKey;
+      return { deepseekApiKey: localDeepSeek, geminiApiKey: localGemini };
     }
+  },
+
+  async hydrateDeepSeekKey(): Promise<string> {
+    const res = await cloudSync.hydrateCoachSecrets();
+    return res.deepseekApiKey;
   },
 
   async saveDeepSeekKey(apiKey: string): Promise<void> {
@@ -354,7 +410,7 @@ export const cloudSync = {
       return;
     }
     writeStoredDeepSeekKey(trimmed);
-    emitSecretChange(true);
+    emitSecretChange();
     if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       return;
     }
@@ -366,13 +422,50 @@ export const cloudSync = {
 
   async deleteDeepSeekKey(): Promise<void> {
     writeStoredDeepSeekKey('');
-    emitSecretChange(false);
+    emitSecretChange();
     if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       return;
     }
     await apiJson('/api/sync/secrets?key=deepseek_api_key', {
       method: 'DELETE',
     });
+  },
+
+  async saveGeminiKey(apiKey: string): Promise<void> {
+    const trimmed = String(apiKey || '').trim();
+    if (!trimmed) {
+      await cloudSync.deleteGeminiKey();
+      return;
+    }
+    writeStoredGeminiKey(trimmed);
+    emitSecretChange();
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return;
+    }
+    await apiJson('/api/sync/secrets', {
+      method: 'PUT',
+      body: JSON.stringify({ secrets: { gemini_api_key: trimmed } }),
+    });
+  },
+
+  async deleteGeminiKey(): Promise<void> {
+    writeStoredGeminiKey('');
+    emitSecretChange();
+    if (!currentStatus.user || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return;
+    }
+    await apiJson('/api/sync/secrets?key=gemini_api_key', {
+      method: 'DELETE',
+    });
+  },
+
+  async saveSecrets(patch: { deepseek_api_key?: string; gemini_api_key?: string }): Promise<void> {
+    if (patch.deepseek_api_key !== undefined) {
+      await cloudSync.saveDeepSeekKey(patch.deepseek_api_key);
+    }
+    if (patch.gemini_api_key !== undefined) {
+      await cloudSync.saveGeminiKey(patch.gemini_api_key);
+    }
   },
 
   getStatus(): CloudSyncStatus {
@@ -427,7 +520,7 @@ export const cloudSync = {
       };
       emitStatus({ user: mapped, state: 'idle', available: true });
       await cloudSync.syncNow('hydrate');
-      void cloudSync.hydrateDeepSeekKey().catch(() => {});
+      void cloudSync.hydrateCoachSecrets().catch(() => {});
       await backfillRecentUserSessions().catch(() => {});
       await cloudSync.refreshCrossAppContext().catch(() => {});
       return { user: mapped, callbackType: cbResult?.type, inviteToken: cbResult?.token };
@@ -446,7 +539,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
-    void cloudSync.hydrateDeepSeekKey().catch(() => {});
+    void cloudSync.hydrateCoachSecrets().catch(() => {});
     await backfillRecentUserSessions().catch(() => {});
     await cloudSync.refreshCrossAppContext().catch(() => {});
     return mapped;
@@ -457,7 +550,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
-    void cloudSync.hydrateDeepSeekKey().catch(() => {});
+    void cloudSync.hydrateCoachSecrets().catch(() => {});
     return mapped;
   },
 
@@ -470,7 +563,7 @@ export const cloudSync = {
     const mapped: CloudUser = { id: u.id, email: u.email ?? '', name: u.name, roles: u.roles };
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
-    void cloudSync.hydrateDeepSeekKey().catch(() => {});
+    void cloudSync.hydrateCoachSecrets().catch(() => {});
     await cloudSync.refreshCrossAppContext().catch(() => {});
     return mapped;
   },
@@ -492,6 +585,7 @@ export const cloudSync = {
       await logout();
     } finally {
       writeStoredDeepSeekKey('');
+      writeStoredGeminiKey('');
       emitSecretChange(false);
       emitStatus({ user: null, state: 'signed_out', error: null });
     }

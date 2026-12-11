@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Bot,
+  CalendarDays,
   CalendarRange,
   Cloud,
   Compass,
@@ -39,6 +40,7 @@ export interface LayoutProps {
   safety: SafetyAssessment;
   cloudStatus?: CloudSyncStatus;
   onOpenAuth?: () => void;
+  onOpenCalendar?: () => void;
   children: ReactNode;
 }
 
@@ -71,6 +73,7 @@ export function Layout({
   safety,
   cloudStatus,
   onOpenAuth,
+  onOpenCalendar,
   children,
 }: LayoutProps) {
   useEffect(() => {
@@ -227,6 +230,18 @@ export function Layout({
                   </>
                 )}
               </button>
+
+              {onOpenCalendar && (
+                <button
+                  type="button"
+                  onClick={onOpenCalendar}
+                  title="Open 7-day / 14-day cross-sport PAWEL-DOS Calendar"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <CalendarDays className="h-3.5 w-3.5 text-[var(--accent-boulder)]" aria-hidden="true" />
+                  <span className="hidden sm:inline">Calendar</span>
+                </button>
+              )}
 
               {onOpenAuth && (
                 <button

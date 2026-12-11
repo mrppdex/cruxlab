@@ -15,6 +15,7 @@ import {
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
 import type {
+  CoachMemoryItem,
   CoachingAppId,
   CrossAppContextSummary,
   DailyReadiness,
@@ -24,7 +25,7 @@ import type {
   PlannedSession,
   SessionLog,
 } from '../types/climbing';
-import { callDeepSeek } from './deepseek';
+import { callCoachLlm, resolveCoachProvider } from './deepseek';
 import {
   resolveAthleteAgeGroup,
   resolveAthleteDiscipline,
@@ -71,6 +72,9 @@ function createTurnContext(base: CoachRuntimeContext): CoachRuntimeContext {
     },
     get crossLabSettings() {
       return base.crossLabSettings;
+    },
+    get coachMemories() {
+      return base.coachMemories;
     },
     logReadiness(entry) {
       const updated = base.logReadiness(entry);
@@ -163,12 +167,23 @@ export function buildCoachSystemPrompt(
     ? '4. Cross-Lab Coordination: Check Fieldwork & BiegaTak load/notes with `get_cross_app_context` when relevant, autoregulate sessions with `apply_session_autoregulation`, acknowledge handled peer notes with `acknowledge_peer_coach_note`, and send concise handoffs via `leave_peer_coach_note` when climbing produces high finger/upper/systemic strain.'
     : '4. Cross-Lab Coordination: Cross-Lab AI Agent is currently DISABLED in user settings. Focus strictly on CruxLab climbing telemetry and do not claim to send or read peer notes from Fieldwork or BiegaTak.';
 
+  const confirmedMemories = Array.isArray(context.coachMemories) ? context.coachMemories : [];
+  const memorySection =
+    confirmedMemories.length > 0
+      ? [
+          '',
+          'CONFIRMED ATHLETE MEMORIES (use as persistent constraints/preferences):',
+          ...confirmedMemories.slice(-15).map((m) => `- [${m.category}] ${m.fact}`),
+        ]
+      : [];
+
   return [
     'You are CruxLab AI Coach, an evidence-based climbing performance & sports-science coach.',
     'CruxLab operates inside the shared blog training universe alongside Fieldwork (strength & Beastmaker lab) and BiegaTak (running lab).',
     '',
     'ATHLETE SNAPSHOT:',
     ...snapshotLines,
+    ...memorySection,
     '',
     'NON-NEGOTIABLE GUARDRAILS:',
     '1. IOC 2023 REDs Rule (Mountjoy et al. 2023): NEVER prescribe weight loss, caloric deficits, cutting weight, fat loss, or fasted training. Focus strictly on adequate fueling, energy availability, strength, and movement efficiency.',
@@ -180,6 +195,84 @@ export function buildCoachSystemPrompt(
     'ACTIVE COACHING SKILLS:',
     selectedSkills.promptSnippet,
   ].join('\n');
+}
+
+export interface DetectedMemoryCandidate {
+  category: CoachMemoryItem['category'];
+  fact: string;
+}
+
+const MEMORY_DETECTION_PATTERNS: Array<{
+  category: CoachMemoryItem['category'];
+  pattern: RegExp;
+}> = [
+  {
+    category: 'injury',
+    pattern:
+      /\b(pulley|a2|a4|tendonitis|tendon|tweaky|impingement|elbow pain|shoulder pain|finger pain|injured|injury|chronic|recovering from)\b/i,
+  },
+  {
+    category: 'equipment',
+    pattern:
+      /\b(i have|we have|access to|at home|my gym has)\b.*\b(hangboard|beastmaker|moonboard|kilter|tension board|campus board|20mm|edge|rope|lead wall|auto-?belay|weights|kettlebell)\b/i,
+  },
+  {
+    category: 'schedule',
+    pattern:
+      /\b(i can only|only climb|available on|free on|work schedule|rest day is|prefer climbing on|climb on)\b.*\b(mon(?:day)?s?|tue(?:s|sday)?s?|wed(?:nesday)?s?|thu(?:r|rs|rsday)?s?|fri(?:day)?s?|sat(?:urday)?s?|sun(?:day)?s?|mornings?|evenings?|weekends?|weekdays?)\b/i,
+  },
+  {
+    category: 'preference',
+    pattern:
+      /\b(i prefer|i hate|i like|avoid|never do|always warm up|open[- ]hand only|no full crimp)\b/i,
+  },
+  {
+    category: 'goal',
+    pattern:
+      /\b(my goal is|aiming for|targeting|trip to|comp in|competition on|projecting)\b/i,
+  },
+];
+
+export function detectMemoryCandidates(
+  userMessage: string,
+  existingMemories: CoachMemoryItem[] = [],
+): DetectedMemoryCandidate[] {
+  const raw = String(userMessage || '').trim();
+  if (raw.length < 12) return [];
+  // Split into sentence-like clauses and test each
+  const clauses = raw
+    .split(/[.!?\n]+/)
+    .map((c) => c.trim())
+    .filter((c) => c.length >= 12 && c.length <= 220);
+
+  const existingNormalized = new Set(
+    existingMemories.map((m) => m.fact.trim().toLowerCase()),
+  );
+  const candidates: DetectedMemoryCandidate[] = [];
+  const seenFacts = new Set<string>();
+
+  for (const clause of clauses) {
+    // Skip pure questions
+    if (/^(what|how|why|when|can you|should i|could you|is it|do i)\b/i.test(clause)) {
+      continue;
+    }
+    for (const rule of MEMORY_DETECTION_PATTERNS) {
+      if (rule.pattern.test(clause)) {
+        const normalized = clause.toLowerCase();
+        if (!existingNormalized.has(normalized) && !seenFacts.has(normalized)) {
+          seenFacts.add(normalized);
+          candidates.push({
+            category: rule.category,
+            fact: clause,
+          });
+        }
+        break;
+      }
+    }
+    if (candidates.length >= 3) break;
+  }
+
+  return candidates;
 }
 
 function isOfflineBrowser(): boolean {
@@ -514,12 +607,14 @@ async function runLocalFallbackCoach(
   }
 
   const reply = composeLocalReply(executed, context);
+  const memoryCandidates = detectMemoryCandidates(userMessage, context.coachMemories);
   return {
     reply,
     skills: selectedSkills.skillIds,
     toolTrace,
     mode: 'local_fallback',
     mutatedState,
+    ...(memoryCandidates.length > 0 ? { memoryCandidates } : {}),
     ...(fallbackError ? { error: fallbackError } : {}),
   };
 }
@@ -680,6 +775,8 @@ export async function runCoachTurn({
   const context = createTurnContext(baseContext);
   const selectedSkills = selectCoachSkills(userMessage, context);
   const trimmedKey = String(apiKey || '').trim();
+  const provider = resolveCoachProvider(settings);
+  const memoryCandidates = detectMemoryCandidates(userMessage, context.coachMemories);
 
   if (!trimmedKey || isOfflineBrowser()) {
     return runLocalFallbackCoach(userMessage, context, selectedSkills);
@@ -714,7 +811,7 @@ export async function runCoachTurn({
     let finalReply = '';
 
     for (let round = 0; round < boundedRounds; round++) {
-      const response = await callDeepSeek({
+      const response = await callCoachLlm({
         apiKey: trimmedKey,
         settings,
         messages,
@@ -776,14 +873,15 @@ export async function runCoachTurn({
       reply: finalReply,
       skills: selectedSkills.skillIds,
       toolTrace,
-      mode: 'deepseek',
+      mode: provider === 'gemini' ? 'gemini' : 'deepseek',
       mutatedState,
+      ...(memoryCandidates.length > 0 ? { memoryCandidates } : {}),
     };
   } catch (err: unknown) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
-    const errMessage = err instanceof Error ? err.message : 'DeepSeek API request failed.';
+    const errMessage = err instanceof Error ? err.message : `${provider === 'gemini' ? 'Gemini' : 'DeepSeek'} API request failed.`;
 
     // If tools already executed in earlier rounds, don't duplicate mutations — summarize cleanly
     if (toolTrace.length > 0) {
@@ -793,6 +891,7 @@ export async function runCoachTurn({
         toolTrace,
         mode: 'local_fallback',
         mutatedState,
+        ...(memoryCandidates.length > 0 ? { memoryCandidates } : {}),
         error: errMessage,
       };
     }

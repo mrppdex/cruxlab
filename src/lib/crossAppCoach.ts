@@ -1,5 +1,6 @@
 import type {
   AthleteProfile,
+  CoachMemoryItem,
   CoachingAppId,
   CrossAppContextSummary,
   CrossAppLoadEvent,
@@ -7,9 +8,16 @@ import type {
   CrossLabSettings,
   CruxLabCrossAppSummary,
   DailyReadiness,
+  PendingSztabProposal,
+  PlannedSession,
   SafetyAssessment,
   SafetyRule,
   SessionLog,
+  SharedCalendarSession,
+  SharedCalendarSnapshot,
+  SztabAcceptanceLedger,
+  SztabAcceptanceStatus,
+  TrainingPlan,
 } from '../types/climbing';
 
 function isPlainObject(v: unknown): v is Record<string, any> {
@@ -51,13 +59,19 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
     const copy = structuredClone(s);
     delete copy.apiKey;
     delete copy.token;
+    delete copy.deepseekApiKey;
+    delete copy.geminiApiKey;
     if (isPlainObject(copy.runtimeConfig)) {
       delete copy.runtimeConfig.apiKey;
       delete copy.runtimeConfig.token;
+      delete copy.runtimeConfig.deepseekApiKey;
+      delete copy.runtimeConfig.geminiApiKey;
     }
     if (isPlainObject(copy.coachSettings)) {
       delete copy.coachSettings.apiKey;
       delete copy.coachSettings.token;
+      delete copy.coachSettings.deepseekApiKey;
+      delete copy.coachSettings.geminiApiKey;
     }
     return copy;
   };
@@ -190,6 +204,77 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
     mergedTimestamps[k] = Math.max(toTimestamp(localTs[k]), toTimestamp(remoteTs[k]));
   }
 
+  // Merge pendingSztabProposal (LWW by pushedAt, preserving newer per-session acceptanceStatus/decidedAt for same proposalId)
+  const mergePendingProposal = (): PendingSztabProposal | null => {
+    const lp = isPlainObject(local.pendingSztabProposal) ? local.pendingSztabProposal : null;
+    const rp = isPlainObject(remote.pendingSztabProposal) ? remote.pendingSztabProposal : null;
+    if (!lp && !rp) return null;
+    if (!lp) return rp as PendingSztabProposal;
+    if (!rp) return lp as PendingSztabProposal;
+    if (lp.proposalId !== rp.proposalId) {
+      return toTimestamp(lp.pushedAt) >= toTimestamp(rp.pushedAt)
+        ? (lp as PendingSztabProposal)
+        : (rp as PendingSztabProposal);
+    }
+    const base =
+      toTimestamp(lp.pushedAt) >= toTimestamp(rp.pushedAt) ? structuredClone(lp) : structuredClone(rp);
+    const remoteSessions = new Map<string, any>();
+    for (const s of Array.isArray(rp.sessions) ? rp.sessions : []) {
+      if (s?.id) remoteSessions.set(String(s.id), s);
+    }
+    const localSessions = new Map<string, any>();
+    for (const s of Array.isArray(lp.sessions) ? lp.sessions : []) {
+      if (s?.id) localSessions.set(String(s.id), s);
+    }
+    const mergedDecisions: Record<string, SztabAcceptanceStatus> = {
+      ...(isPlainObject(rp.decisions) ? rp.decisions : {}),
+      ...(isPlainObject(lp.decisions) ? lp.decisions : {}),
+    };
+    base.sessions = (Array.isArray(base.sessions) ? base.sessions : []).map((s: any) => {
+      const id = String(s?.id || '');
+      const ls = localSessions.get(id);
+      const rs = remoteSessions.get(id);
+      if (!ls && !rs) return s;
+      const lDecTs = toTimestamp(ls?.decidedAt);
+      const rDecTs = toTimestamp(rs?.decidedAt);
+      const winner =
+        lDecTs > rDecTs
+          ? ls
+          : rDecTs > lDecTs
+            ? rs
+            : ls?.acceptanceStatus && ls.acceptanceStatus !== 'pending'
+              ? ls
+              : rs?.acceptanceStatus && rs.acceptanceStatus !== 'pending'
+                ? rs
+                : s;
+      if (id && winner?.acceptanceStatus) {
+        mergedDecisions[id] = winner.acceptanceStatus;
+      }
+      return winner;
+    });
+    base.decisions = mergedDecisions;
+    return base as PendingSztabProposal;
+  };
+
+  // Merge deletedMemoryIds & coachMemories (union merge respecting tombstones)
+  const deletedSet = new Set<string>([
+    ...(Array.isArray(remote.deletedMemoryIds) ? remote.deletedMemoryIds.map(String) : []),
+    ...(Array.isArray(local.deletedMemoryIds) ? local.deletedMemoryIds.map(String) : []),
+  ]);
+  const memoryMap = new Map<string, CoachMemoryItem>();
+  for (const raw of [...(remote.coachMemories || []), ...(local.coachMemories || [])]) {
+    if (!isPlainObject(raw) || !raw.id || !raw.fact) continue;
+    const id = String(raw.id);
+    if (deletedSet.has(id)) continue;
+    const prev = memoryMap.get(id);
+    if (!prev || toTimestamp(raw.updatedAt ?? raw.createdAt) >= toTimestamp(prev.updatedAt ?? prev.createdAt)) {
+      memoryMap.set(id, raw as CoachMemoryItem);
+    }
+  }
+  const mergedMemories = [...memoryMap.values()].sort((a, b) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+  );
+
   return {
     app: 'cruxlab',
     hasUserEdits: localHasEdits || remoteHasEdits,
@@ -209,6 +294,9 @@ export function mergeCruxlabLocalAndRemote(localRaw: any, remoteRaw: any): any {
     readinessLogs: mergedReadiness,
     activeGoal: lwwPick(local.activeGoal, lTs('activeGoal'), remote.activeGoal, rTs('activeGoal')),
     activePlan: mergedPlan ?? null,
+    pendingSztabProposal: mergePendingProposal(),
+    coachMemories: mergedMemories,
+    deletedMemoryIds: [...deletedSet],
     coachSettings: lwwPick(
       local.coachSettings,
       lTs('coachSettings'),
@@ -618,4 +706,293 @@ export function applyCrossAppToSafety(
     activeRules,
     blockedModalities: Array.from(blockedModalities),
   };
+}
+
+export const SHARED_CALENDAR_STORAGE_KEY = 'paweldos.sharedCalendar.v1';
+export const SZTAB_ACCEPTANCE_LEDGER_KEY = 'sztab_acceptance_ledger_v1';
+export const SHARED_MEMORIES_STORAGE_KEY = 'paweldos.sharedMemories.v1';
+
+function addDaysIsoStr(isoDate: string, deltaDays: number): string {
+  const base = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) return isoDate.slice(0, 10);
+  base.setUTCDate(base.getUTCDate() + deltaDays);
+  return base.toISOString().slice(0, 10);
+}
+
+/**
+ * Merges accepted SZTAB sessions into `activePlan` by date/dayOfWeek,
+ * creating a clean orchestrated `TrainingPlan` if `activePlan` is null,
+ * and leaving unchecked days untouched.
+ */
+export function mergePendingSztabSessionsIntoPlan(
+  activePlan: TrainingPlan | null,
+  proposal: PendingSztabProposal,
+  acceptedSessionIds: Set<string>,
+  nowIso = new Date().toISOString(),
+): TrainingPlan {
+  const acceptedSessions: PlannedSession[] = proposal.sessions
+    .filter((s) => acceptedSessionIds.has(s.id))
+    .map((s) => ({
+      ...s,
+      orchestratedMeta: {
+        ...(s.orchestratedMeta ?? {
+          orchestratedBy: 'sztab' as const,
+          syncedAt: proposal.pushedAt || nowIso,
+        }),
+        orchestratedBy: 'sztab' as const,
+        proposalId: proposal.proposalId,
+        priorityTier: s.orchestratedMeta?.priorityTier ?? proposal.priorityTier,
+        rationale: s.orchestratedMeta?.rationale ?? proposal.rationale,
+        directiveId: s.orchestratedMeta?.directiveId ?? proposal.directiveId,
+        sessionDate: s.sessionDate,
+        syncedAt: s.orchestratedMeta?.syncedAt || proposal.pushedAt || nowIso,
+      },
+    }));
+
+  if (!activePlan) {
+    const basePlan = structuredClone(proposal.plan);
+    const totalSrpe = acceptedSessions.reduce((sum, s) => sum + (s.estimatedSrpe || 0), 0);
+    const totalFinger = acceptedSessions.reduce((sum, s) => sum + (s.estimatedFingerLoad || 0), 0);
+    const firstWeek = basePlan.weeks?.[0] ?? {
+      weekNumber: 1,
+      startDate: proposal.weekStartDate,
+      phaseName: 'SZTAB Orchestrated Microcycle',
+      phaseType: 'max_strength' as const,
+      isDeload: false,
+      isTaper: false,
+      targetTotalLoad: totalSrpe,
+      targetFingerLoad: totalFinger,
+      sessions: [],
+    };
+    return {
+      ...basePlan,
+      orchestratedMeta: {
+        ...(basePlan.orchestratedMeta ?? { orchestratedBy: 'sztab', syncedAt: nowIso }),
+        orchestratedBy: 'sztab',
+        proposalId: proposal.proposalId,
+        priorityTier: proposal.priorityTier ?? basePlan.orchestratedMeta?.priorityTier,
+        rationale: proposal.rationale ?? basePlan.orchestratedMeta?.rationale,
+        directiveId: proposal.directiveId ?? basePlan.orchestratedMeta?.directiveId,
+        syncedAt: nowIso,
+      },
+      weeks: [
+        {
+          ...firstWeek,
+          startDate: proposal.weekStartDate || firstWeek.startDate,
+          targetTotalLoad: totalSrpe,
+          targetFingerLoad: totalFinger,
+          sessions: acceptedSessions.sort((a, b) => a.dayOfWeek - b.dayOfWeek),
+        },
+        ...(basePlan.weeks?.slice(1) ?? []),
+      ],
+    };
+  }
+
+  const planCopy = structuredClone(activePlan);
+  const weeks = Array.isArray(planCopy.weeks) && planCopy.weeks.length > 0
+    ? planCopy.weeks
+    : proposal.plan.weeks;
+
+  const acceptedByDate = new Map<string, PlannedSession>();
+  const acceptedByDay = new Map<number, PlannedSession>();
+  for (const s of acceptedSessions) {
+    const d = s.orchestratedMeta?.sessionDate?.slice(0, 10);
+    if (d) acceptedByDate.set(d, s);
+    acceptedByDay.set(s.dayOfWeek, s);
+  }
+
+  const targetWeekIdx = Math.max(
+    0,
+    weeks.findIndex((w) => w.startDate?.slice(0, 10) === proposal.weekStartDate?.slice(0, 10)),
+  );
+
+  const updatedWeeks = weeks.map((w, idx) => {
+    if (idx !== targetWeekIdx) return w;
+    const existing = Array.isArray(w.sessions) ? w.sessions : [];
+    const kept = existing.filter((s) => {
+      const sDate =
+        s.orchestratedMeta?.sessionDate?.slice(0, 10) ||
+        (w.startDate ? addDaysIsoStr(w.startDate, s.dayOfWeek) : '');
+      if (sDate && acceptedByDate.has(sDate)) return false;
+      if (acceptedByDay.has(s.dayOfWeek)) return false;
+      return true;
+    });
+    const merged = [...kept, ...acceptedSessions].sort((a, b) => a.dayOfWeek - b.dayOfWeek);
+    return {
+      ...w,
+      sessions: merged,
+      targetTotalLoad: merged.reduce((sum, s) => sum + (s.estimatedSrpe || 0), 0),
+      targetFingerLoad: merged.reduce((sum, s) => sum + (s.estimatedFingerLoad || 0), 0),
+    };
+  });
+
+  return {
+    ...planCopy,
+    orchestratedMeta: {
+      ...(planCopy.orchestratedMeta ?? { orchestratedBy: 'sztab', syncedAt: nowIso }),
+      orchestratedBy: 'sztab',
+      proposalId: proposal.proposalId,
+      priorityTier: proposal.priorityTier ?? planCopy.orchestratedMeta?.priorityTier,
+      rationale: proposal.rationale ?? planCopy.orchestratedMeta?.rationale,
+      directiveId: proposal.directiveId ?? planCopy.orchestratedMeta?.directiveId,
+      syncedAt: nowIso,
+    },
+    weeks: updatedWeeks,
+  };
+}
+
+export function readSztabAcceptanceLedger(): SztabAcceptanceLedger {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(SZTAB_ACCEPTANCE_LEDGER_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    if (!isPlainObject(parsed)) return {};
+    if (isPlainObject(parsed.entries)) return parsed.entries as SztabAcceptanceLedger;
+    return parsed as SztabAcceptanceLedger;
+  } catch {
+    return {};
+  }
+}
+
+export function writeSztabAcceptanceDecisions(
+  proposalId: string,
+  decisions: Array<{ sessionId: string; date: string; status: SztabAcceptanceStatus }>,
+  decidedAt = new Date().toISOString(),
+): SztabAcceptanceLedger {
+  const current = readSztabAcceptanceLedger();
+  const next: SztabAcceptanceLedger = { ...current };
+  for (const d of decisions) {
+    if (!d.sessionId) continue;
+    next[d.sessionId] = {
+      sessionId: d.sessionId,
+      proposalId,
+      sport: 'cruxlab',
+      date: d.date.slice(0, 10),
+      status: d.status,
+      decidedAt,
+    };
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(SZTAB_ACCEPTANCE_LEDGER_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
+
+export function readSharedCalendarSnapshot(): SharedCalendarSnapshot | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(SHARED_CALENDAR_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.sessions)) return null;
+    return parsed as SharedCalendarSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCruxlabDecisionsToSharedCalendar(
+  proposal: PendingSztabProposal,
+  decisions: Record<string, SztabAcceptanceStatus>,
+  updatedAt = new Date().toISOString(),
+): SharedCalendarSnapshot {
+  const existing = readSharedCalendarSnapshot();
+  const baseSessions: SharedCalendarSession[] = existing?.sessions ? [...existing.sessions] : [];
+  const idxById = new Map<string, number>();
+  baseSessions.forEach((s, idx) => {
+    if (s?.id) idxById.set(s.id, idx);
+  });
+
+  for (const s of proposal.sessions) {
+    const status = decisions[s.id] ?? s.acceptanceStatus ?? 'pending';
+    const calEntry: SharedCalendarSession = {
+      id: s.id,
+      proposalId: proposal.proposalId,
+      sport: 'cruxlab',
+      trackId: 'wall_climbing',
+      date: s.sessionDate.slice(0, 10),
+      durationMin: s.targetDurationMin,
+      title: s.title,
+      focusLabel: s.focus,
+      intensity: `RPE ${s.targetRpe}`,
+      specSummary: `${s.targetDurationMin}m · RPE ${s.targetRpe} · Finger ${s.estimatedFingerLoad}`,
+      orchestratedBy: 'sztab',
+      acceptanceStatus: status,
+      status,
+      completed: Boolean(s.completed),
+      deepLink: '/cruxlab/dist/index.html#plan',
+    };
+    const existingIdx = idxById.get(s.id);
+    if (existingIdx !== undefined) {
+      baseSessions[existingIdx] = { ...baseSessions[existingIdx], ...calEntry };
+    } else {
+      baseSessions.push(calEntry);
+    }
+  }
+
+  const next: SharedCalendarSnapshot = {
+    updatedAt,
+    weekStartIso: existing?.weekStartIso || proposal.weekStartDate,
+    proposalId: proposal.proposalId,
+    sessions: baseSessions,
+  };
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(SHARED_CALENDAR_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
+}
+
+export function readSharedMemories(): CoachMemoryItem[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(SHARED_MEMORIES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CoachMemoryItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function mirrorConfirmedMemoriesToShared(
+  cruxlabMemories: CoachMemoryItem[],
+  deletedIds: string[] = [],
+): CoachMemoryItem[] {
+  const existing = readSharedMemories();
+  const deletedSet = new Set(deletedIds);
+  const byId = new Map<string, CoachMemoryItem>();
+
+  for (const m of existing) {
+    if (!m?.id || deletedSet.has(m.id)) continue;
+    // Keep non-cruxlab memories from peer apps, and replace cruxlab ones with latest confirmed
+    if (m.source !== 'cruxlab') {
+      byId.set(m.id, m);
+    }
+  }
+  for (const m of cruxlabMemories) {
+    if (!m?.id || deletedSet.has(m.id)) continue;
+    byId.set(m.id, m);
+  }
+
+  const next = [...byId.values()].sort((a, b) =>
+    String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+  );
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(SHARED_MEMORIES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return next;
 }

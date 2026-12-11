@@ -9,6 +9,7 @@ import { applyCrossAppToSafety, resolveCrossLabOptions, summarizeCrossAppForCrux
 import type {
   AthleteProfile,
   BenchmarkTest,
+  CoachMemoryItem,
   CrossAppContextSummary,
   CrossAppLoadEvent,
   CrossLabSettings,
@@ -33,6 +34,18 @@ import type {
   CoachTurnResult,
 } from './types';
 
+export interface CruxlabSlotAssignment {
+  date: string; // YYYY-MM-DD
+  slot?: string;
+  trackId?: string;
+  durationMin?: number;
+  maxDurationMin?: number;
+  priorityTier?: SztabPriorityTier;
+  focus?: string;
+  rationale?: string;
+  suppressHighFinger?: boolean;
+}
+
 export interface SztabCruxlabDirective {
   directiveId?: string;
   weekStartDate?: string;
@@ -47,6 +60,7 @@ export interface SztabCruxlabDirective {
   coachApiKey?: string;
   coachSettings?: Partial<CoachSettings> | null;
   fetchImpl?: typeof fetch;
+  slotAssignments?: CruxlabSlotAssignment[];
 }
 
 export interface CruxlabOrchestratorState {
@@ -58,6 +72,7 @@ export interface CruxlabOrchestratorState {
   activePlan?: TrainingPlan | null;
   gradeScale?: GradeScale;
   crossLabSettings?: CrossLabSettings;
+  coachMemories?: CoachMemoryItem[];
 }
 
 export interface SztabPeerSessionHint {
@@ -76,6 +91,7 @@ export interface SztabPeerSessionHint {
 export interface SztabPeerContext {
   crossAppContext?: CrossAppContextSummary | null;
   peerSessions?: SztabPeerSessionHint[];
+  peerFingerDates?: string[];
   busyDates?: string[];
 }
 
@@ -115,25 +131,57 @@ function getMondayIso(referenceIso?: string): string {
   return valid.toISOString().slice(0, 10);
 }
 
+function dayOfWeekFromDate(isoDate: string, weekStartDate: string): number {
+  const startMs = new Date(`${weekStartDate.slice(0, 10)}T00:00:00Z`).getTime();
+  const dateMs = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`).getTime();
+  if (!Number.isNaN(startMs) && !Number.isNaN(dateMs)) {
+    const diff = Math.round((dateMs - startMs) / (24 * 3600 * 1000));
+    if (diff >= 0 && diff <= 6) return diff;
+  }
+  const d = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return 0;
+  const utcDay = d.getUTCDay();
+  return utcDay === 0 ? 6 : utcDay - 1;
+}
+
+const DAY_LABELS_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
 function mergePeerContext(peerContext?: SztabPeerContext): CrossAppContextSummary | null {
   const base = peerContext?.crossAppContext ?? null;
   const hints = peerContext?.peerSessions ?? [];
-  if (!base && hints.length === 0) return null;
+  const fingerDates = peerContext?.peerFingerDates ?? [];
+  if (!base && hints.length === 0 && fingerDates.length === 0) return null;
 
-  const syntheticEvents: CrossAppLoadEvent[] = hints.map((h, idx) => ({
-    id: `sztab-peer-${h.sport}-${h.date}-${idx}`,
-    sourceApp: h.sport,
-    localDate: h.date.slice(0, 10),
-    occurredAt: `${h.date.slice(0, 10)}T12:00:00Z`,
-    durationMin: h.durationMin ?? 45,
-    modality: h.modality ?? (h.sport === 'fieldwork' ? 'strength' : 'running'),
-    rpe: h.rpe ?? 6,
-    fingerLoad: h.fingerLoad ?? 0,
-    lowerBodyLoad: h.lowerBodyLoad ?? 0,
-    upperBodyLoad: h.upperBodyLoad ?? 0,
-    cardioLoad: h.cardioLoad ?? 0,
-    summary: h.summary,
-  }));
+  const syntheticEvents: CrossAppLoadEvent[] = [
+    ...hints.map((h, idx) => ({
+      id: `sztab-peer-${h.sport}-${h.date}-${idx}`,
+      sourceApp: h.sport,
+      localDate: h.date.slice(0, 10),
+      occurredAt: `${h.date.slice(0, 10)}T12:00:00Z`,
+      durationMin: h.durationMin ?? 45,
+      modality: h.modality ?? (h.sport === 'fieldwork' ? 'strength' : 'running'),
+      rpe: h.rpe ?? 6,
+      fingerLoad: h.fingerLoad ?? 0,
+      lowerBodyLoad: h.lowerBodyLoad ?? 0,
+      upperBodyLoad: h.upperBodyLoad ?? 0,
+      cardioLoad: h.cardioLoad ?? 0,
+      summary: h.summary,
+    })),
+    ...fingerDates.map((d, idx) => ({
+      id: `sztab-peer-finger-${d}-${idx}`,
+      sourceApp: 'fieldwork' as const,
+      localDate: d.slice(0, 10),
+      occurredAt: `${d.slice(0, 10)}T12:00:00Z`,
+      durationMin: 45,
+      modality: 'fingerboard',
+      rpe: 7.5,
+      fingerLoad: 80,
+      lowerBodyLoad: 0,
+      upperBodyLoad: 45,
+      cardioLoad: 15,
+      summary: 'Fieldwork Fingerboard Session',
+    })),
+  ];
 
   return {
     app: 'cruxlab',
@@ -188,27 +236,37 @@ function hasHighFingerStress(session: PlannedSession): boolean {
 
 function downgradeFingerStressForSpacing(session: PlannedSession, reason: string): PlannedSession {
   const updatedBlocks = session.blocks.map((block) => {
-    if (block.category !== 'finger_strength' && !block.name.toLowerCase().includes('max hang')) {
+    if (
+      block.category !== 'finger_strength' &&
+      block.category !== 'bouldering' &&
+      block.category !== 'power_rfd' &&
+      !block.name.toLowerCase().includes('max hang') &&
+      !block.name.toLowerCase().includes('limit')
+    ) {
       return block;
     }
     return {
       ...block,
-      name: 'Technical Footwork & Open-Hand Flow (48h Pulley Spacing)',
+      name: 'Technical & Open-Hand ARC Flow (48h Pulley Spacing)',
       category: 'technical' as const,
       intensityPctMvc: undefined,
       gripType: 'open_hand' as const,
-      targetRpe: Math.min(block.targetRpe, 6.5),
+      targetRpe: Math.min(block.targetRpe, 6),
       instructions:
-        'Submaximal open-hand technical movement and silent-feet drills to respect 48h pulley recovery spacing.',
+        'Submaximal open-hand ARC traversing, silent-feet drills, and hip-rotation technique to respect 48h Fieldwork fingerboard pulley spacing.',
     };
   });
 
-  const targetRpe = Math.min(session.targetRpe, 6.5);
+  const targetRpe = Math.min(session.targetRpe, 6);
   const estimatedSrpe = Math.round(session.targetDurationMin * targetRpe);
-  const estimatedFingerLoad = Math.min(45, Math.round(estimatedSrpe * 0.4));
+  const estimatedFingerLoad = Math.min(40, Math.round(estimatedSrpe * 0.35));
 
   return {
     ...session,
+    title: session.title.includes('ARC') || session.title.includes('Technical')
+      ? session.title
+      : `Technical Open-Hand ARC (${session.title})`,
+    focus: 'Open-hand movement efficiency & aerobic capillarity (48h pulley protection)',
     targetRpe,
     estimatedSrpe,
     estimatedFingerLoad,
@@ -250,13 +308,20 @@ export async function proposeCruxlabMicrocycle(
   );
   const safetySummary = applyCrossAppToSafety(baseSafety, crossSummary);
 
+  const slotAssignments = Array.isArray(directive.slotAssignments)
+    ? directive.slotAssignments.filter((s) => typeof s?.date === 'string' && s.date.trim().length >= 10)
+    : [];
+  const slotDays = slotAssignments.map((s) => dayOfWeekFromDate(s.date, weekStartDate));
+
   let workingGoal: TrainingGoal = {
     ...baseGoal,
     discipline: directive.targetDiscipline ?? baseGoal.discipline,
     preferredTrainingDays:
-      directive.availableDays && directive.availableDays.length >= 2
-        ? [...new Set(directive.availableDays)].filter((d) => d >= 0 && d <= 6).sort((a, b) => a - b)
-        : baseGoal.preferredTrainingDays ?? athlete.preferredTrainingDays,
+      slotDays.length >= 2
+        ? [...new Set(slotDays)].sort((a, b) => a - b)
+        : directive.availableDays && directive.availableDays.length >= 2
+          ? [...new Set(directive.availableDays)].filter((d) => d >= 0 && d <= 6).sort((a, b) => a - b)
+          : baseGoal.preferredTrainingDays ?? athlete.preferredTrainingDays,
   };
   let workingPlan: TrainingPlan | null = cruxlabState.activePlan ?? null;
 
@@ -287,6 +352,9 @@ export async function proposeCruxlabMicrocycle(
     },
     get crossLabSettings() {
       return cruxlabState.crossLabSettings;
+    },
+    get coachMemories() {
+      return cruxlabState.coachMemories ?? [];
     },
     logReadiness(entry) {
       return {
@@ -373,7 +441,12 @@ export async function proposeCruxlabMicrocycle(
     guardrailAdjustments.push('Masters tendon longevity: biased submaximal half-crimp/open-hand grips.');
   }
 
-  const sessionCap = resolveSessionCap(priorityTier, workingGoal.sessionsPerWeek, directive.maxSessionsPerWeek);
+  const sessionCap =
+    slotAssignments.length > 0
+      ? priorityTier === 'excluded'
+        ? 0
+        : slotAssignments.length
+      : resolveSessionCap(priorityTier, workingGoal.sessionsPerWeek, directive.maxSessionsPerWeek);
 
   if (priorityTier === 'excluded' || sessionCap === 0) {
     const emptyPlan: TrainingPlan = {
@@ -436,13 +509,52 @@ export async function proposeCruxlabMicrocycle(
   const baseWeek = generatedPlan.weeks[0];
   let candidateSessions = (baseWeek?.sessions ?? []).slice(0, sessionCap);
 
-  // Filter out dates marked busy if alternatives exist, or keep within availableDays
-  if (directive.availableDays && directive.availableDays.length > 0 && directive.availableDays.length < 2) {
+  // When SZTAB provides explicit slotAssignments, map each generated session onto the exact assigned date/day/duration
+  const slotBySessionIndex = new Map<number, CruxlabSlotAssignment>();
+  if (slotAssignments.length > 0) {
+    const pool = baseWeek?.sessions ?? [];
+    candidateSessions = slotAssignments.map((slot, idx) => {
+      const template = pool[idx % Math.max(1, pool.length)] ?? pool[0];
+      const dayOfWeek = dayOfWeekFromDate(slot.date, weekStartDate);
+      const maxDur = slot.maxDurationMin ?? slot.durationMin;
+      const nextDuration =
+        maxDur !== undefined && maxDur > 0
+          ? Math.min(template.targetDurationMin, maxDur)
+          : template.targetDurationMin;
+      const ratio = nextDuration / Math.max(1, template.targetDurationMin);
+      slotBySessionIndex.set(idx, slot);
+      return {
+        ...template,
+        id: `${template.id}-sztab-${slot.date.slice(0, 10)}-${idx}`,
+        dayOfWeek,
+        dayLabel: DAY_LABELS_SHORT[dayOfWeek] ?? template.dayLabel,
+        targetDurationMin: nextDuration,
+        estimatedSrpe: Math.round(nextDuration * template.targetRpe),
+        estimatedFingerLoad: Math.round(template.estimatedFingerLoad * ratio),
+        ...(slot.focus ? { focus: slot.focus } : {}),
+      };
+    });
+  } else if (directive.availableDays && directive.availableDays.length > 0 && directive.availableDays.length < 2) {
     const allowedDay = directive.availableDays[0];
     candidateSessions = candidateSessions.slice(0, 1).map((s) => ({
       ...s,
       dayOfWeek: allowedDay,
     }));
+  }
+
+  // Collect all peer fingerboard dates (explicit peerFingerDates + high-finger peerLoad events)
+  const peerFingerDateMs: Array<{ date: string; ms: number }> = [];
+  for (const d of peerContext?.peerFingerDates ?? []) {
+    const iso = String(d).slice(0, 10);
+    const ms = new Date(`${iso}T00:00:00Z`).getTime();
+    if (!Number.isNaN(ms)) peerFingerDateMs.push({ date: iso, ms });
+  }
+  for (const ev of mergedCrossApp?.peerLoad ?? []) {
+    if ((ev.fingerLoad ?? 0) >= 60 || String(ev.modality || '').includes('fingerboard')) {
+      const iso = String(ev.localDate ?? ev.occurredAt ?? '').slice(0, 10);
+      const ms = new Date(`${iso}T00:00:00Z`).getTime();
+      if (iso && !Number.isNaN(ms)) peerFingerDateMs.push({ date: iso, ms });
+    }
   }
 
   // Enforce 48h max-hang / pulley recovery spacing against recent logs + peer finger load + intra-week sessions
@@ -468,8 +580,10 @@ export async function proposeCruxlabMicrocycle(
   const spacedSessions: PlannedSession[] = [];
   const accumulatedFingerLogs: SessionLog[] = [...syntheticRecentFingerLogs];
 
-  for (const rawSession of candidateSessions) {
-    const sessionDate = addDaysIso(weekStartDate, rawSession.dayOfWeek);
+  for (let idx = 0; idx < candidateSessions.length; idx++) {
+    const rawSession = candidateSessions[idx];
+    const slot = slotBySessionIndex.get(idx);
+    const sessionDate = slot?.date ? slot.date.slice(0, 10) : addDaysIso(weekStartDate, rawSession.dayOfWeek);
     let regulated = applySafetyGuardrailsToSession(rawSession, safetySummary, latestReadiness);
 
     if (safetySummary.redsGuardrailActive && regulated.targetRpe > 6.5) {
@@ -479,12 +593,30 @@ export async function proposeCruxlabMicrocycle(
       );
     }
 
+    if (slot?.suppressHighFinger && hasHighFingerStress(regulated)) {
+      const msg = 'SZTAB 48h pulley directive: shifted to technical/open-hand ARC.';
+      regulated = downgradeFingerStressForSpacing(regulated, msg);
+      guardrailAdjustments.push(`${sessionDate}: ${msg}`);
+    }
+
     if (hasHighFingerStress(regulated)) {
-      const recoveryCheck = checkFingerRecoveryWindow(accumulatedFingerLogs, sessionDate, 48);
-      if (!recoveryCheck.ok) {
-        const msg = `48h pulley spacing guardrail: ${recoveryCheck.message ?? 'insufficient recovery since previous high-finger session.'}`;
+      const sessionMs = new Date(`${sessionDate}T00:00:00Z`).getTime();
+      const nearbyPeerFinger = !Number.isNaN(sessionMs)
+        ? peerFingerDateMs.find((p) => Math.abs(sessionMs - p.ms) < 48 * 3600 * 1000)
+        : undefined;
+
+      if (nearbyPeerFinger) {
+        const hoursApart = Math.round(Math.abs(sessionMs - nearbyPeerFinger.ms) / 3600000);
+        const msg = `48h pulley spacing guardrail: within ${hoursApart}h of Fieldwork fingerboard (${nearbyPeerFinger.date}); shifted to technical/open-hand ARC.`;
         regulated = downgradeFingerStressForSpacing(regulated, msg);
         guardrailAdjustments.push(`${sessionDate}: ${msg}`);
+      } else {
+        const recoveryCheck = checkFingerRecoveryWindow(accumulatedFingerLogs, sessionDate, 48);
+        if (!recoveryCheck.ok) {
+          const msg = `48h pulley spacing guardrail: ${recoveryCheck.message ?? 'insufficient recovery since previous high-finger session.'}`;
+          regulated = downgradeFingerStressForSpacing(regulated, msg);
+          guardrailAdjustments.push(`${sessionDate}: ${msg}`);
+        }
       }
     }
 
@@ -508,6 +640,8 @@ export async function proposeCruxlabMicrocycle(
       ...regulated,
       orchestratedMeta: {
         ...orchestratedMeta,
+        ...(slot?.priorityTier ? { priorityTier: slot.priorityTier } : {}),
+        ...(slot?.rationale ? { rationale: slot.rationale } : {}),
         sessionDate,
       },
     });

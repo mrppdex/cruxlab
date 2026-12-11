@@ -1,6 +1,7 @@
 import type {
   AthleteProfile,
   BenchmarkTest,
+  CoachMemoryItem,
   CoachingAppId,
   CrossAppContextSummary,
   CrossAppPeerNote,
@@ -14,11 +15,16 @@ import type {
   TrainingPlan,
 } from '../types/climbing';
 
+export type CoachProvider = 'deepseek' | 'gemini';
+
 export type CoachModelId =
   | 'deepseek-chat'
   | 'deepseek-reasoner'
   | 'deepseek-flash'
   | 'deepseek-v4-pro'
+  | 'gemini-2.5-flash'
+  | 'gemini-2.5-pro'
+  | 'gemini-2.0-flash'
   | 'custom';
 
 /**
@@ -26,6 +32,7 @@ export type CoachModelId =
  * SECURITY: NEVER stores apiKey or auth tokens.
  */
 export interface CoachSettings {
+  provider?: CoachProvider;
   model: CoachModelId;
   customModel?: string;
   baseUrl?: string;
@@ -52,16 +59,20 @@ export interface CoachMessage {
   createdAt: number;
   skills?: string[];
   toolTrace?: CoachToolTraceItem[];
-  mode?: 'deepseek' | 'local_fallback';
+  mode?: 'deepseek' | 'gemini' | 'local_fallback';
 }
 
 export interface CoachTurnResult {
   reply: string;
   skills: string[];
   toolTrace: CoachToolTraceItem[];
-  mode: 'deepseek' | 'local_fallback';
+  mode: 'deepseek' | 'gemini' | 'local_fallback';
   mutatedState: boolean;
   error?: string;
+  memoryCandidates?: Array<{
+    category: CoachMemoryItem['category'];
+    fact: string;
+  }>;
 }
 
 export type CoachSkillId =
@@ -116,6 +127,7 @@ export interface CoachRuntimeContext {
   readonly gradeScale: GradeScale;
   readonly crossAppContext: CrossAppContextSummary | null;
   readonly crossLabSettings?: CrossLabSettings;
+  readonly coachMemories?: CoachMemoryItem[];
 
   logReadiness: (entry: Omit<DailyReadiness, 'score' | 'readinessZone'>) => DailyReadiness;
   addSessionLog: (log: Omit<SessionLog, 'id' | 'srpe' | 'fingerLoadIndex'>) => void;

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { CoachMessage, CoachModelId, CoachSettings } from '../coach/types';
+import type { CoachMessage, CoachModelId, CoachProvider, CoachSettings } from '../coach/types';
 import {
   DEMO_ATHLETE,
   DEMO_BENCHMARKS,
@@ -17,15 +17,24 @@ import {
   assessYouthAndFemaleSafety,
   computeReadinessScore,
 } from '../engine/safetyGuardrails';
+import {
+  mergePendingSztabSessionsIntoPlan,
+  mirrorConfirmedMemoriesToShared,
+  writeCruxlabDecisionsToSharedCalendar,
+  writeSztabAcceptanceDecisions,
+} from '../lib/crossAppCoach';
 import type {
   AthleteProfile,
   BenchmarkTest,
   ClimbingStoreState,
+  CoachMemoryItem,
   CrossLabSettings,
   DailyReadiness,
   Discipline,
   GradeScale,
+  PendingSztabProposal,
   SessionLog,
+  SztabAcceptanceStatus,
   ThemeMode,
   TrainingGoal,
   TrainingPlan,
@@ -40,6 +49,9 @@ const VALID_COACH_MODELS: ReadonlySet<CoachModelId> = new Set([
   'deepseek-reasoner',
   'deepseek-flash',
   'deepseek-v4-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-2.0-flash',
   'custom',
 ]);
 const DEFAULT_COACH_SETTINGS: CoachSettings = { model: 'deepseek-chat' };
@@ -81,6 +93,13 @@ function sanitizeCoachSettings(raw: unknown): CoachSettings {
   const src = raw as Record<string, unknown>;
   const rawModel = typeof src.model === 'string' ? (src.model.trim() as CoachModelId) : 'deepseek-chat';
   const model: CoachModelId = VALID_COACH_MODELS.has(rawModel) ? rawModel : 'deepseek-chat';
+  const rawProvider = src.provider;
+  const provider: CoachProvider =
+    rawProvider === 'gemini' || rawProvider === 'deepseek'
+      ? rawProvider
+      : model.startsWith('gemini')
+        ? 'gemini'
+        : 'deepseek';
   const customModel =
     typeof src.customModel === 'string' && src.customModel.trim().length > 0
       ? src.customModel.trim()
@@ -91,6 +110,7 @@ function sanitizeCoachSettings(raw: unknown): CoachSettings {
       : undefined;
 
   return {
+    ...(provider === 'gemini' ? { provider } : {}),
     model,
     ...(customModel ? { customModel } : {}),
     ...(baseUrl ? { baseUrl } : {}),
@@ -126,7 +146,7 @@ function sanitizeCoachHistory(raw: unknown): CoachMessage[] {
     if (Array.isArray(rec.toolTrace)) {
       msg.toolTrace = rec.toolTrace as CoachMessage['toolTrace'];
     }
-    if (rec.mode === 'deepseek' || rec.mode === 'local_fallback') {
+    if (rec.mode === 'deepseek' || rec.mode === 'gemini' || rec.mode === 'local_fallback') {
       msg.mode = rec.mode;
     }
     cleaned.push(msg);
@@ -193,6 +213,9 @@ export interface PersistedData {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
+  pendingSztabProposal: PendingSztabProposal | null;
+  coachMemories: CoachMemoryItem[];
+  deletedMemoryIds: string[];
   coachSettings: CoachSettings;
   crossLabSettings: CrossLabSettings;
   coachHistory: CoachMessage[];
@@ -207,6 +230,19 @@ export interface ExtendedClimbingStoreState extends ClimbingStoreState {
   updateCoachSettings: (patch: Partial<CoachSettings>) => void;
   appendCoachMessages: (messages: CoachMessage[]) => void;
   clearCoachHistory: () => void;
+  setPendingSztabProposal: (proposal: PendingSztabProposal | null) => void;
+  acceptPendingSztabSessions: (sessionIds?: string[]) => void;
+  rejectPendingSztabProposal: (sessionIds?: string[]) => void;
+  addCoachMemory: (input: {
+    category: CoachMemoryItem['category'];
+    fact: string;
+    source?: string;
+  }) => CoachMemoryItem;
+  updateCoachMemory: (
+    id: string,
+    patch: Partial<Pick<CoachMemoryItem, 'category' | 'fact'>>,
+  ) => void;
+  deleteCoachMemory: (id: string) => void;
   completeWizardSetup: (payload: CompleteWizardSetupPayload) => void;
   exportStateJson: () => string;
   importStateJson: (json: string) => boolean;
@@ -265,6 +301,9 @@ function createDemoData(): PersistedData {
     readinessLogs,
     activeGoal,
     activePlan,
+    pendingSztabProposal: null,
+    coachMemories: [],
+    deletedMemoryIds: [],
     coachSettings: { ...DEFAULT_COACH_SETTINGS },
     crossLabSettings: { ...DEFAULT_CROSS_LAB_SETTINGS },
     coachHistory: [],
@@ -395,6 +434,16 @@ function migratePersistedData(
     readinessLogs,
     activeGoal,
     activePlan,
+    pendingSztabProposal:
+      parsed.pendingSztabProposal &&
+      typeof parsed.pendingSztabProposal === 'object' &&
+      Array.isArray(parsed.pendingSztabProposal.sessions)
+        ? parsed.pendingSztabProposal
+        : null,
+    coachMemories: Array.isArray(parsed.coachMemories) ? parsed.coachMemories : [],
+    deletedMemoryIds: Array.isArray(parsed.deletedMemoryIds)
+      ? parsed.deletedMemoryIds.map(String)
+      : [],
     coachSettings,
     crossLabSettings,
     coachHistory,
@@ -433,6 +482,10 @@ export interface CruxLabSyncHooks {
   onStateChange?: () => void;
   onSessionCompleted?: (session: SessionLog, athlete: AthleteProfile, latestReadiness?: DailyReadiness) => void;
   onReadinessLogged?: (entry: DailyReadiness) => void;
+  onPlanAcceptanceDecision?: (payload: {
+    proposalId: string;
+    decisions: Record<string, SztabAcceptanceStatus>;
+  }) => void;
 }
 
 let syncHooks: CruxLabSyncHooks = {};
@@ -943,6 +996,225 @@ const actions = {
       activePlan: stampedPlan,
       ...stampSections(prev, ['activePlan'], now),
     }));
+  },
+
+  setPendingSztabProposal(proposal: PendingSztabProposal | null): void {
+    const now = Date.now();
+    setData((prev) => ({
+      ...prev,
+      pendingSztabProposal: proposal,
+      ...stampSections(prev, ['pendingSztabProposal'], now),
+    }));
+  },
+
+  acceptPendingSztabSessions(sessionIds?: string[]): void {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    let acceptancePayload: { proposalId: string; decisions: Record<string, SztabAcceptanceStatus> } | null = null;
+
+    setData((prev) => {
+      const proposal = prev.pendingSztabProposal;
+      if (!proposal || !Array.isArray(proposal.sessions) || proposal.sessions.length === 0) {
+        return prev;
+      }
+
+      const targetIds = new Set(
+        sessionIds && sessionIds.length > 0
+          ? sessionIds
+          : proposal.sessions
+              .filter((s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending')
+              .map((s) => s.id),
+      );
+      if (targetIds.size === 0) return prev;
+
+      const mergedPlan = mergePendingSztabSessionsIntoPlan(
+        prev.activePlan,
+        proposal,
+        targetIds,
+        nowIso,
+      );
+
+      const nextDecisions: Record<string, SztabAcceptanceStatus> = {
+        ...(proposal.decisions ?? {}),
+      };
+      const ledgerEntries: Array<{ sessionId: string; date: string; status: SztabAcceptanceStatus }> = [];
+
+      const updatedSessions = proposal.sessions.map((s) => {
+        if (targetIds.has(s.id)) {
+          nextDecisions[s.id] = 'accepted';
+          ledgerEntries.push({
+            sessionId: s.id,
+            date: s.sessionDate,
+            status: 'accepted',
+          });
+          return {
+            ...s,
+            acceptanceStatus: 'accepted' as const,
+            decidedAt: nowIso,
+          };
+        }
+        return s;
+      });
+
+      writeSztabAcceptanceDecisions(proposal.proposalId, ledgerEntries, nowIso);
+      writeCruxlabDecisionsToSharedCalendar(proposal, nextDecisions, nowIso);
+      acceptancePayload = { proposalId: proposal.proposalId, decisions: nextDecisions };
+
+      const hasRemainingPending = updatedSessions.some(
+        (s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending',
+      );
+
+      return {
+        ...prev,
+        activePlan: mergedPlan,
+        pendingSztabProposal: hasRemainingPending
+          ? { ...proposal, sessions: updatedSessions, decisions: nextDecisions }
+          : null,
+        ...stampSections(prev, ['activePlan', 'pendingSztabProposal'], now),
+      };
+    });
+
+    if (acceptancePayload) {
+      syncHooks.onPlanAcceptanceDecision?.(acceptancePayload);
+    }
+  },
+
+  rejectPendingSztabProposal(sessionIds?: string[]): void {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    let acceptancePayload: { proposalId: string; decisions: Record<string, SztabAcceptanceStatus> } | null = null;
+
+    setData((prev) => {
+      const proposal = prev.pendingSztabProposal;
+      if (!proposal || !Array.isArray(proposal.sessions) || proposal.sessions.length === 0) {
+        return prev;
+      }
+
+      const targetIds = new Set(
+        sessionIds && sessionIds.length > 0
+          ? sessionIds
+          : proposal.sessions
+              .filter((s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending')
+              .map((s) => s.id),
+      );
+      if (targetIds.size === 0) return prev;
+
+      const nextDecisions: Record<string, SztabAcceptanceStatus> = {
+        ...(proposal.decisions ?? {}),
+      };
+      const ledgerEntries: Array<{ sessionId: string; date: string; status: SztabAcceptanceStatus }> = [];
+
+      const updatedSessions = proposal.sessions.map((s) => {
+        if (targetIds.has(s.id)) {
+          nextDecisions[s.id] = 'rejected';
+          ledgerEntries.push({
+            sessionId: s.id,
+            date: s.sessionDate,
+            status: 'rejected',
+          });
+          return {
+            ...s,
+            acceptanceStatus: 'rejected' as const,
+            decidedAt: nowIso,
+          };
+        }
+        return s;
+      });
+
+      writeSztabAcceptanceDecisions(proposal.proposalId, ledgerEntries, nowIso);
+      writeCruxlabDecisionsToSharedCalendar(proposal, nextDecisions, nowIso);
+      acceptancePayload = { proposalId: proposal.proposalId, decisions: nextDecisions };
+
+      const hasRemainingPending = updatedSessions.some(
+        (s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending',
+      );
+
+      return {
+        ...prev,
+        pendingSztabProposal: hasRemainingPending
+          ? { ...proposal, sessions: updatedSessions, decisions: nextDecisions }
+          : null,
+        ...stampSections(prev, ['pendingSztabProposal'], now),
+      };
+    });
+
+    if (acceptancePayload) {
+      syncHooks.onPlanAcceptanceDecision?.(acceptancePayload);
+    }
+  },
+
+  addCoachMemory(input: {
+    category: CoachMemoryItem['category'];
+    fact: string;
+    source?: string;
+  }): CoachMemoryItem {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const trimmedFact = String(input.fact || '').trim();
+    const item: CoachMemoryItem = {
+      id: `cl-mem-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      source: input.source || 'cruxlab',
+      category: input.category,
+      fact: trimmedFact,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setData((prev) => {
+      const nextMemories = [...prev.coachMemories, item];
+      const nextDeleted = prev.deletedMemoryIds.filter((id) => id !== item.id);
+      mirrorConfirmedMemoriesToShared(nextMemories, nextDeleted);
+      return {
+        ...prev,
+        coachMemories: nextMemories,
+        deletedMemoryIds: nextDeleted,
+        ...stampSections(prev, ['coachMemories'], now),
+      };
+    });
+    return item;
+  },
+
+  updateCoachMemory(
+    id: string,
+    patch: Partial<Pick<CoachMemoryItem, 'category' | 'fact'>>,
+  ): void {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    setData((prev) => {
+      const nextMemories = prev.coachMemories.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              ...(patch.category ? { category: patch.category } : {}),
+              ...(patch.fact !== undefined ? { fact: patch.fact.trim() } : {}),
+              updatedAt: nowIso,
+            }
+          : m,
+      );
+      mirrorConfirmedMemoriesToShared(nextMemories, prev.deletedMemoryIds);
+      return {
+        ...prev,
+        coachMemories: nextMemories,
+        ...stampSections(prev, ['coachMemories'], now),
+      };
+    });
+  },
+
+  deleteCoachMemory(id: string): void {
+    const now = Date.now();
+    setData((prev) => {
+      const nextMemories = prev.coachMemories.filter((m) => m.id !== id);
+      const nextDeleted = prev.deletedMemoryIds.includes(id)
+        ? prev.deletedMemoryIds
+        : [...prev.deletedMemoryIds, id];
+      mirrorConfirmedMemoriesToShared(nextMemories, nextDeleted);
+      return {
+        ...prev,
+        coachMemories: nextMemories,
+        deletedMemoryIds: nextDeleted,
+        ...stampSections(prev, ['coachMemories'], now),
+      };
+    });
   },
 
   togglePlannedSessionCompleted(weekNumber: number, sessionId: string): void {

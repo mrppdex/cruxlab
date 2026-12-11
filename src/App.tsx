@@ -3,6 +3,7 @@ import { AnalyticsLabView } from './components/AnalyticsLabView';
 import { AuthDialog } from './components/AuthDialog';
 import { CoachView } from './components/CoachView';
 import { CompetitionPrepView } from './components/CompetitionPrepView';
+import { CrossAppCalendarModal } from './components/CrossAppCalendarModal';
 import { DashboardView } from './components/DashboardView';
 import { HelpGlossaryView } from './components/HelpGlossaryView';
 import { Layout, type AppTabId } from './components/Layout';
@@ -49,6 +50,7 @@ export default function App() {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(() => cloudSync.getStatus());
   const [crossAppContext, setCrossAppContext] = useState<CrossAppContextSummary | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'invite' | 'recovery'>('signin');
   const [inviteToken, setInviteToken] = useState('');
 
@@ -108,6 +110,21 @@ export default function App() {
             ttlHours: 72,
           })
           .then(() => cloudSync.refreshCrossAppContext());
+      },
+      onPlanAcceptanceDecision: ({ proposalId, decisions }) => {
+        if (!cloudSync.getStatus().user) return;
+        const acceptedCount = Object.values(decisions).filter((v) => v === 'accepted').length;
+        const rejectedCount = Object.values(decisions).filter((v) => v === 'rejected').length;
+        void cloudSync.createPeerNote({
+          fromApp: 'cruxlab',
+          toApp: 'sztab',
+          category: 'goal_alignment',
+          priority: rejectedCount > 0 ? 'medium' : 'low',
+          message: `CruxLab SZTAB proposal ${proposalId}: ${acceptedCount} accepted, ${rejectedCount} skipped.`,
+          context: { kind: 'plan_acceptance', proposalId, decisions },
+          dedupeKey: `cl-plan-accept-${proposalId}`,
+          ttlHours: 72,
+        });
       },
     });
 
@@ -187,6 +204,7 @@ export default function App() {
         safety={safety}
         cloudStatus={cloudStatus}
         onOpenAuth={handleOpenAuth}
+        onOpenCalendar={() => setCalendarOpen(true)}
       >
         {activeTab === 'dashboard' && (
           <DashboardView
@@ -225,6 +243,13 @@ export default function App() {
         onAuthSuccess={() => {
           void cloudSync.refreshCrossAppContext();
         }}
+      />
+
+      <CrossAppCalendarModal
+        open={calendarOpen}
+        onClose={() => setCalendarOpen(false)}
+        crossAppContext={crossAppContext}
+        onNavigatePlan={() => handleSelectTab('plan')}
       />
     </>
   );

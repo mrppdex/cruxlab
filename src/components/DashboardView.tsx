@@ -44,6 +44,7 @@ import type {
 import { CitationBadge } from './CitationBadge';
 import { CrossLabPanel } from './CrossLabPanel';
 import type { AppTabId } from './Layout';
+import { SztabStatusBar } from './SztabStatusBar';
 import { TermTooltip } from './TermTooltip';
 
 export interface DashboardViewProps {
@@ -318,6 +319,7 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
+      <SztabStatusBar plan={store.activePlan} />
       {/* 1. Athlete Telemetry Hero */}
       <section className="telemetry-card telemetry-grid-bg p-5 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">

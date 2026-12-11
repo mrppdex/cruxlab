@@ -229,6 +229,8 @@ export interface SessionBlock {
 
 export type SztabPriorityTier = 'primary_peak' | 'secondary_build' | 'maintenance' | 'excluded';
 
+export type SztabAcceptanceStatus = 'pending' | 'accepted' | 'rejected';
+
 export interface OrchestratedMeta {
   orchestratedBy: 'sztab';
   priorityTier?: SztabPriorityTier;
@@ -236,7 +238,73 @@ export interface OrchestratedMeta {
   syncedAt: string;
   directiveId?: string;
   sessionDate?: string;
+  proposalId?: string;
 }
+
+export interface PendingSztabSession extends PlannedSession {
+  sessionDate: string;
+  acceptanceStatus: SztabAcceptanceStatus;
+  decidedAt?: string;
+}
+
+export interface PendingSztabProposal {
+  proposalId: string;
+  pushedAt: string;
+  weekStartDate: string;
+  priorityTier?: SztabPriorityTier;
+  rationale?: string;
+  directiveId?: string;
+  plan: TrainingPlan;
+  sessions: PendingSztabSession[];
+  decisions?: Record<string, SztabAcceptanceStatus>;
+}
+
+export interface CoachMemoryItem {
+  id: string;
+  source: 'cruxlab' | 'biegatak' | 'fieldwork' | 'sztab' | string;
+  category: 'injury' | 'preference' | 'equipment' | 'schedule' | 'physiology' | 'goal' | 'general';
+  fact: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharedCalendarSession {
+  id: string;
+  proposalId?: string;
+  sport: 'biegatak' | 'fieldwork' | 'cruxlab';
+  trackId?: string;
+  date: string;
+  slot?: string;
+  startTime?: string;
+  durationMin: number;
+  title: string;
+  focusLabel?: string;
+  intensity?: string;
+  specSummary?: string;
+  orchestratedBy?: string;
+  acceptanceStatus: 'pending' | 'accepted' | 'rejected' | 'active';
+  status?: 'pending' | 'accepted' | 'rejected' | 'active';
+  completed?: boolean;
+  deepLink: string;
+}
+
+export interface SharedCalendarSnapshot {
+  updatedAt: string;
+  weekStartIso: string;
+  proposalId?: string;
+  sessions: SharedCalendarSession[];
+}
+
+export interface SztabAcceptanceLedgerEntry {
+  sessionId: string;
+  proposalId: string;
+  sport: 'biegatak' | 'fieldwork' | 'cruxlab';
+  date: string;
+  status: SztabAcceptanceStatus;
+  decidedAt: string;
+}
+
+export type SztabAcceptanceLedger = Record<string, SztabAcceptanceLedgerEntry>;
 
 export interface PlannedSession {
   id: string;
@@ -364,6 +432,9 @@ export interface ClimbingStoreState {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
+  pendingSztabProposal: PendingSztabProposal | null;
+  coachMemories: CoachMemoryItem[];
+  deletedMemoryIds: string[];
   crossLabSettings: CrossLabSettings;
 
   setTheme: (theme: ThemeMode) => void;
@@ -383,7 +454,7 @@ export interface ClimbingStoreState {
   resetToDemo: () => void;
 }
 
-export type CoachingAppId = 'fieldwork' | 'biegatak' | 'cruxlab';
+export type CoachingAppId = 'fieldwork' | 'biegatak' | 'cruxlab' | 'sztab';
 
 export interface CrossAppLoadEvent {
   id?: string;
