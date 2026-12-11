@@ -944,6 +944,8 @@ export function CoachView({
                     id={apiKeyId}
                     type={showKeyInput ? 'text' : 'password'}
                     autoComplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
                     value={keyInput}
                     onChange={(e) => setKeyInput(e.target.value)}
                     placeholder={

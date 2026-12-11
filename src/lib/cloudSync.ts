@@ -317,7 +317,53 @@ async function backfillRecentUserSessions(): Promise<void> {
   await cloudSync.pushLoadEvents(events);
 }
 
+export async function storePasswordCredential(input: {
+  id: string;
+  password: string;
+  name?: string;
+}): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const trimmedId = String(input.id || '').trim();
+  const pw = String(input.password || '');
+  if (!trimmedId || !pw) return false;
+  try {
+    const sdkUrl = '/shared/auth-sync-sdk.mjs';
+    const sdk = await import(/* @vite-ignore */ sdkUrl).catch(() => null);
+    if (sdk && typeof sdk.storeBrowserPasswordCredential === 'function') {
+      return Boolean(
+        await sdk.storeBrowserPasswordCredential({
+          id: trimmedId,
+          password: pw,
+          ...(input.name ? { name: input.name } : {}),
+        }),
+      );
+    }
+  } catch {
+    // Fall back to inline PasswordCredential API
+  }
+  try {
+    const PasswordCred = (
+      window as unknown as {
+        PasswordCredential?: new (init: { id: string; password: string; name?: string }) => Credential;
+      }
+    ).PasswordCredential;
+    if (typeof PasswordCred !== 'function' || typeof navigator.credentials?.store !== 'function') {
+      return false;
+    }
+    const cred = new PasswordCred({
+      id: trimmedId,
+      password: pw,
+      ...(input.name ? { name: input.name } : {}),
+    });
+    await navigator.credentials.store(cred);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export const cloudSync = {
+  storePasswordCredential,
   subscribe(fn: Listener): () => void {
     listeners.add(fn);
     fn(currentStatus);

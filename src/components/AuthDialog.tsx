@@ -107,11 +107,23 @@ export function AuthDialog({
     setSubmitting(true);
     try {
       if (mode === 'invite' && inviteToken) {
-        await cloudSync.acceptInvite(inviteToken, password);
+        const user = await cloudSync.acceptInvite(inviteToken, password);
+        const resolvedEmail = user?.email || email.trim();
+        await cloudSync.storePasswordCredential({
+          id: resolvedEmail,
+          password,
+          name: user?.name || resolvedEmail,
+        });
         onAuthSuccess?.();
         dialogRef.current?.close();
       } else if (mode === 'recovery') {
         await cloudSync.completeRecoveryPassword(password);
+        const resolvedEmail = cloudUser?.email || email.trim();
+        await cloudSync.storePasswordCredential({
+          id: resolvedEmail,
+          password,
+          name: cloudUser?.name || resolvedEmail,
+        });
         onAuthSuccess?.();
         dialogRef.current?.close();
       } else if (mode === 'forgot') {
@@ -124,13 +136,25 @@ export function AuthDialog({
         await cloudSync.signup(email.trim(), password);
         const signedIn = cloudSync.getStatus().user;
         if (signedIn) {
+          const resolvedEmail = signedIn.email || email.trim();
+          await cloudSync.storePasswordCredential({
+            id: resolvedEmail,
+            password,
+            name: signedIn.name || resolvedEmail,
+          });
           onAuthSuccess?.();
           dialogRef.current?.close();
         } else {
           setNotice({ kind: 'ok', text: 'Check your email to confirm your account.' });
         }
       } else {
-        await cloudSync.login(email.trim(), password);
+        const user = await cloudSync.login(email.trim(), password);
+        const resolvedEmail = user?.email || email.trim();
+        await cloudSync.storePasswordCredential({
+          id: resolvedEmail,
+          password,
+          name: user?.name || resolvedEmail,
+        });
         onAuthSuccess?.();
         dialogRef.current?.close();
       }
@@ -339,7 +363,17 @@ export function AuthDialog({
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-3">
+            <form onSubmit={handleSubmit} method="post" action="/cruxlab/login" className="space-y-3">
+              {mode === 'recovery' && (
+                <input
+                  type="email"
+                  name="username"
+                  autoComplete="username"
+                  value={email}
+                  readOnly
+                  hidden
+                />
+              )}
               {mode !== 'invite' && mode !== 'recovery' && (
                 <div className="space-y-1">
                   <label htmlFor={emailId} className="block text-xs font-medium text-[var(--text-secondary)]">
@@ -347,10 +381,12 @@ export function AuthDialog({
                   </label>
                   <input
                     id={emailId}
+                    name="username"
                     type="email"
                     required
                     autoFocus
                     autoComplete="username"
+                    spellCheck={false}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="climber@example.com"
@@ -367,6 +403,7 @@ export function AuthDialog({
                   <div className="flex gap-2">
                     <input
                       id={passwordId}
+                      name="password"
                       type={showPassword ? 'text' : 'password'}
                       required
                       minLength={mode === 'signin' ? 1 : 8}
