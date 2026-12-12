@@ -105,7 +105,7 @@ export function SztabStatusBar({ plan }: SztabStatusBarProps) {
         </div>
 
         <a
-          href="/sztab/"
+          href="/sztab/dist/index.html"
           className="inline-flex items-center gap-1 rounded-lg border border-[var(--accent-boulder-border)] bg-[var(--accent-boulder-soft)] px-2.5 py-1 font-mono-telemetry font-semibold text-[var(--accent-boulder)] transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-boulder)]"
         >
           <span>Open SZTAB</span>

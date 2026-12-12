@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Activity,
   BookOpen,
@@ -62,6 +62,21 @@ const GRADE_SCALES: { value: GradeScale; label: string }[] = [
   { value: 'yds', label: 'YDS' },
 ];
 
+const BUILD_APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.1.0';
+const BUILD_APP_GIT_DATE =
+  typeof __APP_GIT_DATE__ !== 'undefined' &&
+  typeof __APP_GIT_DATE__ === 'string' &&
+  /^\d{4}-\d{2}-\d{2}$/.test(__APP_GIT_DATE__)
+    ? __APP_GIT_DATE__
+    : null;
+
+export function formatAppVersionLabel(
+  version: string | null | undefined,
+  gitUpdatedAt: string | null | undefined,
+): string {
+  return `v${version || '0.0.0'} · ${gitUpdatedAt ? `updated ${gitUpdatedAt}` : 'git date unavailable'}`;
+}
+
 export function Layout({
   activeTab,
   onSelectTab,
@@ -76,6 +91,44 @@ export function Layout({
   onOpenCalendar,
   children,
 }: LayoutProps) {
+  const [appMeta, setAppMeta] = useState<{ version: string; gitUpdatedAt: string | null }>({
+    version: BUILD_APP_VERSION,
+    gitUpdatedAt: BUILD_APP_GIT_DATE,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof fetch !== 'function') return;
+    void fetch('/shared/app-versions.json', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (data: { apps?: { cruxlab?: { version?: unknown; gitUpdatedAt?: unknown } } } | null) => {
+          if (cancelled) return;
+          const entry = data?.apps?.cruxlab;
+          if (!entry || typeof entry !== 'object') return;
+          const nextVersion =
+            typeof entry.version === 'string' && entry.version.trim()
+              ? entry.version.trim()
+              : BUILD_APP_VERSION;
+          const candidateDate =
+            typeof entry.gitUpdatedAt === 'string' &&
+            /^\d{4}-\d{2}-\d{2}$/.test(entry.gitUpdatedAt)
+              ? entry.gitUpdatedAt
+              : null;
+          setAppMeta((prev) => ({
+            version: nextVersion,
+            gitUpdatedAt: candidateDate ?? prev.gitUpdatedAt,
+          }));
+        },
+      )
+      .catch(() => {
+        // Keep build-time metadata when /shared/app-versions.json is unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -311,6 +364,18 @@ export function Layout({
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 py-6">
         {children}
       </main>
+
+      <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/80">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 text-[11px] text-[var(--text-muted)]">
+          <span>CruxLab · Evidence-Based Climbing Telemetry</span>
+          <span
+            data-testid="app-version-meta"
+            className="font-mono-telemetry text-[11px] text-[var(--text-secondary)]"
+          >
+            {formatAppVersionLabel(appMeta.version, appMeta.gitUpdatedAt)}
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }

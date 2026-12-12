@@ -220,11 +220,60 @@ async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export function parsePeerNoteContext(
+  note: Pick<CrossAppPeerNote, 'context' | 'context_json'> | Record<string, any> | null | undefined,
+): Record<string, unknown> | null {
+  if (!note || typeof note !== 'object') return null;
+  const raw = note.context ?? note.context_json;
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null;
+}
+
+export function normalizePeerNote<T extends CrossAppPeerNote | Record<string, any>>(note: T): T {
+  if (!note || typeof note !== 'object') return note;
+  const parsed = parsePeerNoteContext(note);
+  if (!parsed) return note;
+  return {
+    ...note,
+    context: parsed,
+    context_json: parsed,
+  };
+}
+
+function normalizeCrossAppContext(
+  ctx: CrossAppContextSummary | null,
+): CrossAppContextSummary | null {
+  if (!ctx || typeof ctx !== 'object') return ctx;
+  return {
+    ...ctx,
+    activePeerNotes: Array.isArray(ctx.activePeerNotes)
+      ? ctx.activePeerNotes.map((n) => normalizePeerNote(n))
+      : [],
+    ...(Array.isArray(ctx.recentSentNotes)
+      ? { recentSentNotes: ctx.recentSentNotes.map((n) => normalizePeerNote(n)) }
+      : {}),
+  };
+}
+
 export function getCachedCrossAppContext(): CrossAppContextSummary | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(CROSS_APP_CACHE_KEY);
-    return raw ? (JSON.parse(raw) as CrossAppContextSummary) : null;
+    return raw ? normalizeCrossAppContext(JSON.parse(raw) as CrossAppContextSummary) : null;
   } catch {
     return null;
   }
@@ -232,12 +281,14 @@ export function getCachedCrossAppContext(): CrossAppContextSummary | null {
 
 function writeCachedCrossApp(ctx: CrossAppContextSummary | null): void {
   if (typeof window === 'undefined' || !ctx) return;
+  const normalized = normalizeCrossAppContext(ctx);
+  if (!normalized) return;
   try {
-    window.localStorage.setItem(CROSS_APP_CACHE_KEY, JSON.stringify(ctx));
+    window.localStorage.setItem(CROSS_APP_CACHE_KEY, JSON.stringify(normalized));
   } catch {
     // ignore
   }
-  emitCrossApp(ctx);
+  emitCrossApp(normalized);
 }
 
 function enqueueCrossAppOp(op: any): void {
@@ -365,6 +416,8 @@ export async function storePasswordCredential(input: {
 
 export const cloudSync = {
   storePasswordCredential,
+  parsePeerNoteContext,
+  normalizePeerNote,
   subscribe(fn: Listener): () => void {
     listeners.add(fn);
     fn(currentStatus);
@@ -633,6 +686,14 @@ export const cloudSync = {
     } finally {
       writeStoredDeepSeekKey('');
       writeStoredGeminiKey('');
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(CROSS_APP_CACHE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      emitCrossApp(null);
       emitSecretChange(false);
       emitStatus({ user: null, state: 'signed_out', error: null });
     }
@@ -659,7 +720,7 @@ export const cloudSync = {
 
         if (mode === 'hydrate' || baseRev === 0) {
           const remoteRes = await apiJson<{ revision: number; state: any }>('/api/sync/state/cruxlab');
-          if (remoteRes.state && remoteRes.revision > 0) {
+          if (remoteRes?.state && remoteRes.revision > 0) {
             if (!local.hasUserEdits) {
               applyCruxLabRemoteSnapshot(remoteRes.state);
               writeRevision(remoteRes.revision);
@@ -708,11 +769,15 @@ export const cloudSync = {
           });
         } catch (err: any) {
           if (err?.status === 409 && err?.data) {
-            const merged = err.data.serverState
-              ? mergeCruxlabLocalAndRemote(getCruxLabSyncSnapshot(), err.data.serverState)
+            const remoteServerState = err.data.serverState ?? err.data.state;
+            const merged = remoteServerState
+              ? mergeCruxlabLocalAndRemote(getCruxLabSyncSnapshot(), remoteServerState)
               : getCruxLabSyncSnapshot();
             applyCruxLabRemoteSnapshot(merged);
-            const retry = await pushAttempt(merged, Number(err.data.serverRevision || 0));
+            const retry = await pushAttempt(
+              merged,
+              Number(err.data.serverRevision ?? err.data.revision ?? 0),
+            );
             writeRevision(retry.revision);
             emitStatus({
               state: 'synced',
@@ -755,7 +820,8 @@ export const cloudSync = {
     }
     try {
       await flushCrossAppQueue();
-      const ctx = await apiJson<CrossAppContextSummary>('/api/coach/context?app=cruxlab&days=14');
+      const rawCtx = await apiJson<CrossAppContextSummary>('/api/coach/context?app=cruxlab&days=14');
+      const ctx = normalizeCrossAppContext(rawCtx);
       writeCachedCrossApp(ctx);
       return ctx;
     } catch {
