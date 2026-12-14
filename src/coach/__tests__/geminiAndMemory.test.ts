@@ -16,7 +16,6 @@ import {
   detectMemoryCandidates,
   runCoachTurn,
 } from '../harness';
-import { proposeCruxlabMicrocycle } from '../orchestrator';
 import { selectCoachSkills } from '../skills';
 import { COACH_TOOL_DEFINITIONS } from '../tools';
 import type { CoachRuntimeContext } from '../types';
@@ -231,39 +230,5 @@ describe('Opt-in Memory Detection & Prompt Injection', () => {
 
     expect(prompt).toContain('CONFIRMED ATHLETE MEMORIES');
     expect(prompt).toContain('[injury] Avoid full crimp due to previous left ring A2 pulley strain.');
-  });
-});
-
-describe('48h Pulley Spacing with Fieldwork peerFingerDates & slotAssignments', () => {
-  it('shifts high-finger climbing sessions to Technical Open-Hand ARC when within 48h of Fieldwork fingerboard', async () => {
-    const proposal = await proposeCruxlabMicrocycle(
-      {
-        directiveId: 'dir-pulley-48h',
-        weekStartDate: '2026-12-07',
-        priorityTier: 'secondary_build',
-        slotAssignments: [
-          { date: '2026-12-08', maxDurationMin: 75, priorityTier: 'secondary_build' }, // within 24h of 2026-12-07
-          { date: '2026-12-11', maxDurationMin: 90, priorityTier: 'secondary_build' }, // 96h away
-        ],
-      },
-      {
-        athlete: DEMO_ATHLETE,
-        benchmarks: DEMO_BENCHMARKS,
-        sessionLogs: [],
-        readinessLogs: DEMO_READINESS_LOGS,
-        activeGoal: DEMO_GOAL,
-      },
-      {
-        peerFingerDates: ['2026-12-07'],
-      },
-    );
-
-    expect(proposal.sessions).toHaveLength(2);
-    const tueSession = proposal.sessions.find((s) => s.orchestratedMeta?.sessionDate === '2026-12-08');
-    expect(tueSession).toBeDefined();
-    expect(tueSession!.targetDurationMin).toBeLessThanOrEqual(75);
-    expect(tueSession!.estimatedFingerLoad).toBeLessThan(60);
-    expect(tueSession!.safetyNotes.some((n) => n.includes('48h pulley spacing'))).toBe(true);
-    expect(proposal.guardrailAdjustments.some((g) => g.includes('2026-12-08'))).toBe(true);
   });
 });

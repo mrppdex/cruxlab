@@ -31,8 +31,13 @@ import {
 import { useClimbingStore } from '../store/useClimbingStore';
 import { formatBoulderAndLead } from '../engine/grades';
 import { formatBlockTiming } from '../engine/sessionLibrary';
+import {
+  addDaysIsoStr,
+  formatLocalIsoDate,
+  resolvePlannedSessionDate,
+} from '../lib/crossAppCoach';
 import { CitationBadge } from './CitationBadge';
-import { SztabStatusBar } from './SztabStatusBar';
+import { CoachPlanStatusBar, isMcpCoachPlan, resolvePlanOriginKind } from './CoachPlanStatusBar';
 import { TermTooltip } from './TermTooltip';
 import type {
   Discipline,
@@ -168,7 +173,25 @@ export function PlanStudioView() {
   );
   const [tuneUpDates, setTuneUpDates] = useState<string[]>(activeGoal.tuneUpCompDates ?? []);
   const [newTuneUpDate, setNewTuneUpDate] = useState<string>('');
-  const [selectedWeekNum, setSelectedWeekNum] = useState<number>(1);
+  const [selectedWeekNum, setSelectedWeekNum] = useState<number>(() => {
+    if (!activePlan || activePlan.weeks.length === 0) return 1;
+    const todayIso = formatLocalIsoDate();
+    for (const week of activePlan.weeks) {
+      if (week.sessions.some((s) => resolvePlannedSessionDate(week.startDate, s) === todayIso)) {
+        return week.weekNumber;
+      }
+    }
+    for (const week of activePlan.weeks) {
+      if (week.startDate) {
+        const start = week.startDate.slice(0, 10);
+        const end = addDaysIsoStr(start, 6);
+        if (todayIso >= start && todayIso <= end) {
+          return week.weekNumber;
+        }
+      }
+    }
+    return activePlan.weeks[0].weekNumber;
+  });
   const [planNotice, setPlanNotice] = useState<string>('');
 
   useEffect(() => {
@@ -210,6 +233,17 @@ export function PlanStudioView() {
   }, [activeGoal.preferredModel]);
 
   const handleDisciplineChange = (nextDisc: Discipline) => {
+    if (
+      isMcpCoachPlan(activePlan) &&
+      activePlan?.goal.discipline !== nextDisc &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm(
+        'You have an active MCP Coach Plan. Changing discipline will rebuild and replace it with a local plan. Continue?',
+      )
+    ) {
+      return;
+    }
     setDiscipline(nextDisc);
     updateAthlete({ primaryDiscipline: nextDisc });
     if (activePlan && activePlan.goal.discipline !== nextDisc) {
@@ -251,6 +285,16 @@ export function PlanStudioView() {
 
   const handleGoalSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      isMcpCoachPlan(activePlan) &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm(
+        'You have an active MCP Coach Plan. Generating a new local periodized plan will replace it. Continue?',
+      )
+    ) {
+      return;
+    }
     const patch: Partial<TrainingGoal> = {
       type: goalType,
       discipline,
@@ -333,7 +377,7 @@ export function PlanStudioView() {
 
   return (
     <div className="space-y-6">
-      <SztabStatusBar plan={activePlan} />
+      <CoachPlanStatusBar plan={activePlan} />
 
       {/* Header & Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -713,7 +757,19 @@ export function PlanStudioView() {
               </div>
               <button
                 type="button"
-                onClick={() => syncPreferredTrainingDays(athleteDaysSorted, true)}
+                onClick={() => {
+                  if (
+                    isMcpCoachPlan(activePlan) &&
+                    typeof window !== 'undefined' &&
+                    typeof window.confirm === 'function' &&
+                    !window.confirm(
+                      'You have an active MCP Coach Plan. Syncing training days will rebuild and replace it with a local plan. Continue?',
+                    )
+                  ) {
+                    return;
+                  }
+                  syncPreferredTrainingDays(athleteDaysSorted, true);
+                }}
                 className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-100 transition hover:bg-amber-500/30 cursor-pointer"
               >
                 Agree with Athlete Profile ({athleteDaysSorted.length} days)
@@ -1097,10 +1153,17 @@ export function PlanStudioView() {
                           >
                             {session.dayLabel} • {session.discipline}
                           </span>
-                          {(session.orchestratedMeta?.orchestratedBy === 'sztab' ||
-                            activePlan?.orchestratedMeta?.orchestratedBy === 'sztab') && (
-                            <span className="rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 font-mono-telemetry text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                              SZTAB
+                          {(isMcpCoachPlan(activePlan) ||
+                            session.orchestratedMeta?.origin === 'coach' ||
+                            session.orchestratedMeta?.orchestratedBy === 'climbing' ||
+                            session.orchestratedMeta?.orchestratedBy === 'coach') && (
+                            <span className="rounded-full border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2 py-0.5 font-mono-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--accent-lead)]">
+                              MCP Coach
+                            </span>
+                          )}
+                          {resolvePlanOriginKind(activePlan) === 'prior_plan' && (
+                            <span className="rounded-full border border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] px-2 py-0.5 font-mono-telemetry text-[10px] font-bold uppercase tracking-wider text-[var(--accent-warning)]">
+                              Prior Plan
                             </span>
                           )}
                           {session.orchestratedMeta?.sessionDate && (
@@ -1178,7 +1241,25 @@ export function PlanStudioView() {
 
                     {/* Exact Prescription Blocks */}
                     <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
-                      {session.blocks.map((block) => (
+                      {session.blocks.length === 0 ? (
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs space-y-1.5">
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {session.focus || session.title}
+                          </div>
+                          {(session.orchestratedMeta?.rationale ||
+                            activePlan?.orchestratedMeta?.rationale) && (
+                            <p className="leading-relaxed text-[var(--text-secondary)]">
+                              {session.orchestratedMeta?.rationale ??
+                                activePlan?.orchestratedMeta?.rationale}
+                            </p>
+                          )}
+                          <div className="flex flex-wrap items-center gap-3 font-mono-telemetry text-[11px] text-[var(--text-muted)]">
+                            <span>Duration: {session.targetDurationMin} min</span>
+                            <span>Target RPE: {session.targetRpe} / 10</span>
+                          </div>
+                        </div>
+                      ) : (
+                        session.blocks.map((block) => (
                         <div
                           key={block.id}
                           className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs"
@@ -1221,7 +1302,7 @@ export function PlanStudioView() {
                             </div>
                           )}
                         </div>
-                      ))}
+                      )))}
                     </div>
                   </article>
                 ))}

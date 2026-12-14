@@ -275,9 +275,9 @@ describe('Skill selection (selectCoachSkills)', () => {
   });
 });
 
-describe('All 9 deterministic coach tool executors', () => {
-  it('exposes exactly 9 tool definitions', () => {
-    expect(COACH_TOOL_DEFINITIONS).toHaveLength(9);
+describe('All 7 deterministic coach tool executors', () => {
+  it('exposes exactly 7 tool definitions', () => {
+    expect(COACH_TOOL_DEFINITIONS).toHaveLength(7);
   });
 
   it('1. get_athlete_telemetry returns profile, ageGroup, discipline, pillars, ACWR, Banister, and safety', async () => {
@@ -401,66 +401,6 @@ describe('All 9 deterministic coach tool executors', () => {
     expect(data.activePeerNotes[0].id).toBe('note-fw-42');
   });
 
-  it('7. acknowledge_peer_coach_note calls ackPeerNote with noteId', async () => {
-    const { context, spies } = createMockContext();
-    const res = await executeCoachTool(
-      'acknowledge_peer_coach_note',
-      { noteId: 'note-fw-42' },
-      context,
-    );
-
-    expect(res.ok).toBe(true);
-    expect(res.mutated).toBe(true);
-    expect(spies.ackPeerNote).toHaveBeenCalledWith('note-fw-42');
-  });
-
-  it('8. leave_peer_coach_note sends handoff notes to fieldwork and biegatak with category normalization', async () => {
-    const { context, spies } = createMockContext();
-
-    const fwRes = await executeCoachTool(
-      'leave_peer_coach_note',
-      {
-        toApp: 'fieldwork',
-        category: 'injury_caution',
-        priority: 'high',
-        message: 'Skip weighted hangs for 72h due to A2 stiffness.',
-        ttlHours: 72,
-      },
-      context,
-    );
-    expect(fwRes.ok).toBe(true);
-    expect(fwRes.mutated).toBe(true);
-    expect(spies.createPeerNote).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        toApp: 'fieldwork',
-        category: 'injury_caution',
-        priority: 'high',
-        ttlHours: 72,
-      }),
-    );
-
-    const btRes = await executeCoachTool(
-      'leave_peer_coach_note',
-      {
-        toApp: 'biegatak',
-        category: 'schedule_coordination',
-        priority: 'medium',
-        message: 'Competition simulation Saturday; move intervals to Tuesday.',
-      },
-      context,
-    );
-    expect(btRes.ok).toBe(true);
-    expect(spies.createPeerNote).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        toApp: 'biegatak',
-        category: 'schedule_conflict',
-        priority: 'medium',
-      }),
-    );
-  });
-
   it('9. apply_session_autoregulation factors both readiness and Fieldwork/BiegaTak fatigue', async () => {
     // Green readiness + Fieldwork finger fatigue -> escalates to AMBER
     const greenReadiness: DailyReadiness = {
@@ -502,7 +442,7 @@ describe('runCoachTurn — DeepSeek multi-step tool loop & fallback', () => {
       const body = JSON.parse(String(init?.body || '{}'));
 
       if (callCount === 1) {
-        expect(body.tools).toHaveLength(9);
+        expect(body.tools).toHaveLength(7);
         return new Response(
           JSON.stringify({
             model: 'deepseek-chat',
@@ -629,25 +569,6 @@ describe('runCoachTurn — Deterministic local fallback mode (no API key)', () =
       'apply_session_autoregulation',
     ]);
     expect(result.reply).toContain('Autoregulated');
-  });
-
-  it('sends a peer coach note to Fieldwork via leave_peer_coach_note', async () => {
-    const { context, spies } = createMockContext();
-    const result = await runCoachTurn({
-      userMessage: 'Tell Fieldwork to skip heavy hangs tomorrow, my fingers are stiff',
-      context,
-    });
-
-    expect(result.mode).toBe('local_fallback');
-    expect(result.mutatedState).toBe(true);
-    expect(result.toolTrace.map((t) => t.name)).toContain('leave_peer_coach_note');
-    expect(spies.createPeerNote).toHaveBeenCalledWith(
-      expect.objectContaining({
-        toApp: 'fieldwork',
-        category: 'injury_caution',
-        priority: 'high',
-      }),
-    );
   });
 
   it('enforces IOC 2023 REDs no-weight-loss guardrail in local fallback mode', async () => {

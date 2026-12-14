@@ -85,8 +85,8 @@ export const COACH_SKILLS: CoachSkillDefinition[] = [
     promptSnippet: [
       '[SKILL: Cross-App Blog-Universe Coordination]',
       '- CruxLab shares training load and coach handoff notes with Fieldwork (strength/Beastmaker lab) and BiegaTak (running lab).',
-      '- Call `get_cross_app_context` to inspect recent 48h/7d Fieldwork finger/upper load, BiegaTak systemic running load, and active incoming peer notes.',
-      '- Factor Fieldwork finger/upper fatigue or BiegaTak CNS fatigue into today\'s session via `apply_session_autoregulation`, acknowledge handled notes via `acknowledge_peer_coach_note`, and send concise handoff notes via `leave_peer_coach_note` whenever climbing creates high finger/upper/systemic strain or injury caution.',
+      '- Call `get_cross_app_context` to inspect recent 48h/7d Fieldwork finger/upper load and BiegaTak systemic running load for safety/readiness awareness.',
+      '- Factor Fieldwork finger/upper fatigue or BiegaTak CNS fatigue into today\'s session via `apply_session_autoregulation`.',
     ].join('\n'),
   },
   {

@@ -28,11 +28,11 @@ import { computeBanisterForecast, computeEwmaAcwrSeries } from '../engine/loadMo
 import { computeGapAnalysis, computePillarScores } from '../engine/profiler';
 import { assessYouthAndFemaleSafety, computeReadinessScore } from '../engine/safetyGuardrails';
 import { formatBlockTiming } from '../engine/sessionLibrary';
-import type { CloudSyncStatus } from '../lib/cloudSync';
 import {
   applyCrossAppToSafety,
   formatLocalIsoDate,
   resolveCrossLabOptions,
+  resolvePlannedSessionDate,
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
 import type {
@@ -43,17 +43,14 @@ import type {
   PlannedSession,
 } from '../types/climbing';
 import { CitationBadge } from './CitationBadge';
-import { CrossLabPanel } from './CrossLabPanel';
+import { CoachPlanStatusBar, isMcpCoachPlan, resolvePlanOriginKind } from './CoachPlanStatusBar';
 import type { AppTabId } from './Layout';
-import { SztabStatusBar } from './SztabStatusBar';
 import { TermTooltip } from './TermTooltip';
 
 export interface DashboardViewProps {
   store: ClimbingStoreState;
   onNavigate: (tab: AppTabId) => void;
-  cloudStatus?: CloudSyncStatus;
   crossAppContext?: CrossAppContextSummary | null;
-  onOpenAuth?: () => void;
 }
 
 type ReadinessZone = 'green' | 'amber' | 'red';
@@ -146,9 +143,7 @@ function getZoneStyles(zone: ReadinessZone): {
 export function DashboardView({
   store,
   onNavigate,
-  cloudStatus,
   crossAppContext = null,
-  onOpenAuth,
 }: DashboardViewProps) {
   const {
     athlete,
@@ -238,9 +233,24 @@ export function DashboardView({
     });
   }, [pillarScores]);
 
-  // Next uncompleted planned session
+  // Next planned session: prioritize today's uncompleted session, then first uncompleted
   const nextPlanned = useMemo<{ weekNumber: number; phaseName: string; session: PlannedSession } | null>(() => {
     if (!activePlan) return null;
+    const todayIso = formatLocalIsoDate();
+
+    for (const week of activePlan.weeks) {
+      const todayUncompleted = week.sessions.find(
+        (s) => !s.completed && resolvePlannedSessionDate(week.startDate, s) === todayIso,
+      );
+      if (todayUncompleted) {
+        return {
+          weekNumber: week.weekNumber,
+          phaseName: week.phaseName,
+          session: todayUncompleted,
+        };
+      }
+    }
+
     for (const week of activePlan.weeks) {
       const uncompleted = week.sessions.find((s) => !s.completed);
       if (uncompleted) {
@@ -251,6 +261,20 @@ export function DashboardView({
         };
       }
     }
+
+    for (const week of activePlan.weeks) {
+      const todaySession = week.sessions.find(
+        (s) => resolvePlannedSessionDate(week.startDate, s) === todayIso,
+      );
+      if (todaySession) {
+        return {
+          weekNumber: week.weekNumber,
+          phaseName: week.phaseName,
+          session: todaySession,
+        };
+      }
+    }
+
     const firstWeek = activePlan.weeks[0];
     const firstSession = firstWeek?.sessions[0];
     if (firstWeek && firstSession) {
@@ -320,7 +344,7 @@ export function DashboardView({
 
   return (
     <div className="space-y-6">
-      <SztabStatusBar plan={store.activePlan} />
+      <CoachPlanStatusBar plan={store.activePlan} />
       {/* 1. Athlete Telemetry Hero */}
       <section className="telemetry-card telemetry-grid-bg p-5 sm:p-6">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
@@ -445,15 +469,6 @@ export function DashboardView({
           </div>
         </div>
       </section>
-
-      {/* 1.5 Cross-Lab Coaching Sync & Handoffs */}
-      {cloudStatus && onOpenAuth && (
-        <CrossLabPanel
-          cloudStatus={cloudStatus}
-          crossAppContext={crossAppContext ?? null}
-          onOpenAuth={onOpenAuth}
-        />
-      )}
 
       {/* 2. EWMA ACWR Gauges & Banister Readiness */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -693,10 +708,17 @@ export function DashboardView({
                     ? `Week ${nextPlanned.weekNumber} · ${nextPlanned.phaseName}`
                     : "Today's Session"}
                 </span>
-                {(nextPlanned?.session.orchestratedMeta?.orchestratedBy === 'sztab' ||
-                  activePlan?.orchestratedMeta?.orchestratedBy === 'sztab') && (
-                  <span className="rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
-                    SZTAB
+                {(isMcpCoachPlan(activePlan) ||
+                  nextPlanned?.session.orchestratedMeta?.origin === 'coach' ||
+                  nextPlanned?.session.orchestratedMeta?.orchestratedBy === 'climbing' ||
+                  nextPlanned?.session.orchestratedMeta?.orchestratedBy === 'coach') && (
+                  <span className="rounded-full border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-lead)]">
+                    MCP Coach
+                  </span>
+                )}
+                {resolvePlanOriginKind(activePlan) === 'prior_plan' && (
+                  <span className="rounded-full border border-[var(--accent-warning-border)] bg-[var(--accent-warning-soft)] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[var(--accent-warning)]">
+                    Prior Plan
                   </span>
                 )}
                 {nextPlanned?.session.orchestratedMeta?.sessionDate && (
@@ -810,6 +832,23 @@ export function DashboardView({
                   <strong className="text-[var(--text-primary)]">Today’s Easy Recovery Plan:</strong>{' '}
                   15 min of shoulder, hip, and back stretching + 15 min easy walk or light spin +
                   gentle forearm massage. Skip hangboarding and hard bouldering today.
+                </div>
+              ) : nextPlanned.session.blocks.length === 0 ? (
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-4 py-3 space-y-2">
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    {nextPlanned.session.focus || nextPlanned.session.title}
+                  </div>
+                  {(nextPlanned.session.orchestratedMeta?.rationale ||
+                    activePlan?.orchestratedMeta?.rationale) && (
+                    <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                      {nextPlanned.session.orchestratedMeta?.rationale ??
+                        activePlan?.orchestratedMeta?.rationale}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono-telemetry text-[var(--text-muted)]">
+                    <span>Duration: {nextPlanned.session.targetDurationMin} min</span>
+                    <span>Target RPE: {nextPlanned.session.targetRpe} / 10</span>
+                  </div>
                 </div>
               ) : (
                 <ul className="space-y-2">

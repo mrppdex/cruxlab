@@ -9,7 +9,6 @@ import {
   Plus,
   RotateCcw,
   Ruler,
-  Settings2,
   ShieldCheck,
   Sparkles,
   User,
@@ -30,7 +29,7 @@ import type {
   Discipline,
 } from '../types/climbing';
 import { CitationBadge } from './CitationBadge';
-import { CrossLabSettingsControls } from './CrossLabSettingsControls';
+import { isMcpCoachPlan } from './CoachPlanStatusBar';
 import { ProfileSetupWizard, type WizardCompletionPayload } from './ProfileSetupWizard';
 import { TermTooltip } from './TermTooltip';
 
@@ -123,6 +122,23 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
 
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
+    const disciplineChanged =
+      draft.primaryDiscipline !== undefined &&
+      draft.primaryDiscipline !== athlete.primaryDiscipline;
+    const daysChanged =
+      JSON.stringify([...(draft.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS)].sort()) !==
+      JSON.stringify([...(athlete.preferredTrainingDays ?? DEFAULT_TRAINING_DAYS)].sort());
+    if (
+      (disciplineChanged || daysChanged) &&
+      isMcpCoachPlan(store.activePlan) &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm(
+        'You have an active MCP Coach Plan. Changing discipline or training days will rebuild and replace it with a local plan. Continue?',
+      )
+    ) {
+      return;
+    }
     updateAthlete(draft);
     setProfileSaved(true);
     setTimeout(() => setProfileSaved(false), 2500);
@@ -315,28 +331,6 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
           }}
         />
       )}
-
-      {/* Cross-Lab Connectivity & AI Agent Settings */}
-      <section className="telemetry-card p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="inline-flex items-center gap-2 text-xs font-mono-telemetry uppercase tracking-wider text-[var(--accent-lead)]">
-              <Settings2 className="h-4 w-4" aria-hidden="true" />
-              <span>Integration &amp; Agent Settings</span>
-            </div>
-            <h2 className="font-display text-lg font-bold">
-              Cross-Lab Connectivity &amp; Load Sources
-            </h2>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Control whether the Cross-Lab AI Agent is active and whether external training load from Fieldwork (strength) or BiegaTak (running) is factored into CruxLab.
-            </p>
-          </div>
-        </div>
-        <CrossLabSettingsControls
-          settings={store.crossLabSettings}
-          onChange={store.updateCrossLabSettings}
-        />
-      </section>
 
       {/* Age-Aware Safety Profile + Safeguard Rules */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">

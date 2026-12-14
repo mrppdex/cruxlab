@@ -963,17 +963,23 @@ export const cloudSync = {
   },
 
   /**
-   * Returns SZTAB orchestration metadata from the active plan (or any session with orchestratedMeta).
+   * Returns orchestration/origin metadata from the active plan (or any session with orchestratedMeta).
    */
   getOrchestratedMeta(plan?: TrainingPlan | null): OrchestratedMeta | null {
     const targetPlan = plan ?? getCruxLabSyncSnapshot().activePlan;
     if (!targetPlan) return null;
-    if (targetPlan.orchestratedMeta?.orchestratedBy === 'sztab') {
+    if (
+      targetPlan.orchestratedMeta &&
+      (targetPlan.orchestratedMeta.origin || targetPlan.orchestratedMeta.orchestratedBy)
+    ) {
       return targetPlan.orchestratedMeta;
     }
     for (const week of targetPlan.weeks ?? []) {
       for (const session of week.sessions ?? []) {
-        if (session.orchestratedMeta?.orchestratedBy === 'sztab') {
+        if (
+          session.orchestratedMeta &&
+          (session.orchestratedMeta.origin || session.orchestratedMeta.orchestratedBy)
+        ) {
           return session.orchestratedMeta;
         }
       }

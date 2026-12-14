@@ -74,9 +74,8 @@ import type {
   CruxLabCrossAppSummary,
   TrainingGoal,
 } from '../types/climbing';
-import { CrossLabSettingsControls } from './CrossLabSettingsControls';
+import { CoachPlanStatusBar } from './CoachPlanStatusBar';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { SztabStatusBar } from './SztabStatusBar';
 
 export interface CoachViewProps {
   crossAppContext: CrossAppContextSummary | null;
@@ -607,7 +606,7 @@ export function CoachView({
 
   return (
     <div className="space-y-4">
-      <SztabStatusBar plan={store.activePlan} />
+      <CoachPlanStatusBar plan={store.activePlan} />
 
       {/* Header & Mode Banner */}
       <section className="telemetry-card p-5 space-y-4">
@@ -622,7 +621,7 @@ export function CoachView({
               {isDeepSeekLive ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] px-2.5 py-0.5 text-[11px] font-mono-telemetry font-semibold text-[var(--accent-optimal)]">
                   <Sparkles className="h-3 w-3" aria-hidden="true" />
-                  DeepSeek Live Mode · {activeModelName}
+                  {activeProvider === 'gemini' ? 'Gemini' : 'DeepSeek'} Live Mode · {activeModelName}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-2.5 py-0.5 text-[11px] font-mono-telemetry font-semibold text-[var(--accent-lead)]">
@@ -641,10 +640,10 @@ export function CoachView({
             </h1>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] max-w-3xl">
               {isDeepSeekLive
-                ? 'Connected to DeepSeek with live CruxLab telemetry, plan autoregulation, IOC 2023 REDs guardrails, and 3-lab coordination with Fieldwork & BiegaTak.'
+                ? `Connected to ${activeProvider === 'gemini' ? 'Gemini' : 'DeepSeek'} with live CruxLab telemetry, plan autoregulation, IOC 2023 REDs guardrails, and optional cross-app readiness awareness.`
                 : isOffline
                   ? 'You are currently offline. Running CruxLab Local Deterministic Coach with real telemetry and plan tools until connectivity returns.'
-                  : 'Works immediately without an API key using deterministic climbing tools. Add a DeepSeek BYOK key in Settings for full conversational reasoning.'}
+                  : 'Works immediately without an API key using deterministic climbing tools. Add a DeepSeek or Gemini BYOK key in Settings for full conversational reasoning.'}
             </p>
           </div>
 
@@ -746,22 +745,6 @@ export function CoachView({
                 : 'Cross-Lab AI Agent: Disabled'}
             </span>
           </span>
-
-          {/* Cross-Lab Connectivity & Load Toggles */}
-          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-            <div>
-              <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                Cross-Lab Connectivity &amp; Load Settings
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Independently enable or disable the Cross-Lab AI Agent and training load inputs from Fieldwork and BiegaTak.
-              </p>
-            </div>
-            <CrossLabSettingsControls
-              settings={crossLabSettings}
-              onChange={store.updateCrossLabSettings}
-            />
-          </div>
 
           {!cloudStatus.user && (
             <button
@@ -1047,21 +1030,6 @@ export function CoachView({
           </div>
 
           {/* Cross-Lab Connectivity & Load Toggles */}
-          <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2.5">
-            <div>
-              <h3 className="font-display text-sm font-bold text-[var(--text-primary)]">
-                Cross-Lab Connectivity &amp; Load Settings
-              </h3>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Independently enable or disable the Cross-Lab AI Agent and training load inputs from Fieldwork and BiegaTak.
-              </p>
-            </div>
-            <CrossLabSettingsControls
-              settings={crossLabSettings}
-              onChange={store.updateCrossLabSettings}
-            />
-          </div>
-
           {!cloudStatus.user && (
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] px-4 py-3">
               <p className="text-xs text-[var(--text-primary)]">
@@ -1279,12 +1247,16 @@ export function CoachView({
                         {!isUser && msg.mode && (
                           <span
                             className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold ${
-                              msg.mode === 'deepseek'
+                              msg.mode === 'deepseek' || msg.mode === 'gemini'
                                 ? 'border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] text-[var(--accent-optimal)]'
                                 : 'border-[var(--accent-lead-border)] bg-[var(--accent-lead-soft)] text-[var(--accent-lead)]'
                             }`}
                           >
-                            {msg.mode === 'deepseek' ? 'DeepSeek' : 'Local Coach'}
+                            {msg.mode === 'deepseek'
+                              ? 'DeepSeek'
+                              : msg.mode === 'gemini'
+                                ? 'Gemini'
+                                : 'Local Coach'}
                           </span>
                         )}
 

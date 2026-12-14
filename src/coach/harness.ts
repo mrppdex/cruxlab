@@ -16,7 +16,6 @@ import {
 } from '../lib/crossAppCoach';
 import type {
   CoachMemoryItem,
-  CoachingAppId,
   CrossAppContextSummary,
   DailyReadiness,
   Discipline,
@@ -164,8 +163,8 @@ export function buildCoachSystemPrompt(
   ];
 
   const crossLabDirective = crossAppAgentEnabled
-    ? '4. Cross-Lab Coordination: Check Fieldwork & BiegaTak load/notes with `get_cross_app_context` when relevant, autoregulate sessions with `apply_session_autoregulation`, acknowledge handled peer notes with `acknowledge_peer_coach_note`, and send concise handoffs via `leave_peer_coach_note` when climbing produces high finger/upper/systemic strain.'
-    : '4. Cross-Lab Coordination: Cross-Lab AI Agent is currently DISABLED in user settings. Focus strictly on CruxLab climbing telemetry and do not claim to send or read peer notes from Fieldwork or BiegaTak.';
+    ? '4. Cross-Lab Awareness: Check Fieldwork & BiegaTak load with `get_cross_app_context` when relevant and autoregulate sessions with `apply_session_autoregulation`.'
+    : '4. Cross-Lab Awareness: Cross-Lab AI Agent is currently DISABLED in user settings. Focus strictly on CruxLab climbing telemetry.';
 
   const confirmedMemories = Array.isArray(context.coachMemories) ? context.coachMemories : [];
   const memorySection =
@@ -369,78 +368,13 @@ async function runLocalFallbackCoach(
 
   const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
 
-  // 2. Acknowledge peer coach note
-  const wantsAck =
-    crossAppAgentEnabled &&
-    /\b(ack|acknowledge|dismiss|clear|mark.+read|resolved)\b/.test(lower) &&
-    /\b(note|notes|handoff|warning|alert|fieldwork|biegatak)\b/.test(lower);
-  if (wantsAck) {
-    const crossRes = await invoke('get_cross_app_context', { refresh: true });
-    const notes = Array.isArray((crossRes.data as any)?.activePeerNotes)
-      ? ((crossRes.data as any).activePeerNotes as { id: string; from_app: string; message: string }[])
-      : [];
-    const idMatch = msg.match(/\b([a-zA-Z0-9_-]*note[a-zA-Z0-9_-]*)\b/);
-    const matched =
-      (idMatch ? notes.find((n) => n.id === idMatch[1]) : undefined) ??
-      (lower.includes('fieldwork') ? notes.find((n) => n.from_app === 'fieldwork') : undefined) ??
-      (lower.includes('biegatak') ? notes.find((n) => n.from_app === 'biegatak') : undefined) ??
-      notes[0];
-
-    if (matched) {
-      await invoke('acknowledge_peer_coach_note', { noteId: matched.id });
-    }
-  }
-
-  // 3. Send/leave peer coach note to Fieldwork or BiegaTak
-  const wantsSendNote =
-    crossAppAgentEnabled &&
-    /\b(tell|notify|warn|send|leave|message|alert|ping|handoff|let .+ know)\b/.test(lower) &&
-    /\b(fieldwork|biegatak|strength lab|running lab|run coach|strength coach)\b/.test(lower);
-  if (wantsSendNote) {
-    const toApp: Exclude<CoachingAppId, 'cruxlab'> = /\b(biegatak|running lab|run coach)\b/.test(
-      lower,
-    )
-      ? 'biegatak'
-      : 'fieldwork';
-    const isInjury = /\b(pain|hurt|pulley|stiff|tweaky|injur|tendon|sore)\b/.test(lower);
-    const isSchedule = /\b(schedule|move|swap|rest day|tomorrow|reschedule)\b/.test(lower);
-    const isVolume = /\b(volume|reduce|trim|easy|light|cut back|deload)\b/.test(lower);
-    const category = isInjury
-      ? 'injury_caution'
-      : isSchedule
-        ? 'schedule_coordination'
-        : isVolume
-          ? 'volume_adjustment'
-          : 'fatigue_warning';
-    const priority = /\b(pain|pulley|injur|very stiff|hard|heavy|urgent|high|max|skip)\b/.test(
-      lower,
-    )
-      ? 'high'
-      : 'medium';
-
-    const noteMessage =
-      toApp === 'fieldwork'
-        ? isInjury
-          ? `CruxLab alert: climber reported finger stiffness/pulley caution ("${msg.slice(0, 140)}"). Skip heavy hangs and crimping for 48-72h.`
-          : `CruxLab handoff: high climbing/finger strain ("${msg.slice(0, 140)}"). Trim Beastmaker hangs and heavy upper-body pulling for 48h.`
-        : `CruxLab handoff: elevated climbing systemic strain ("${msg.slice(0, 140)}"). Favor easy aerobic running or extra recovery before hard intervals.`;
-
-    await invoke('leave_peer_coach_note', {
-      toApp,
-      category,
-      priority,
-      message: noteMessage,
-      ttlHours: isInjury ? 72 : 48,
-    });
-  }
-
-  // 4. Check cross-app context (Fieldwork / BiegaTak)
+  // 2. Check cross-app context (Fieldwork / BiegaTak)
   const asksCrossApp =
     crossAppAgentEnabled &&
-    /\b(fieldwork|biegatak|cross-?app|cross-?lab|peer note|handoff|running load|strength load|other app|synced)\b/.test(
+    /\b(fieldwork|biegatak|cross-?app|cross-?lab|running load|strength load|other app|synced)\b/.test(
       lower,
-    ) && !wantsAck;
-  if (asksCrossApp && !wantsSendNote) {
+    );
+  if (asksCrossApp) {
     await invoke('get_cross_app_context', { refresh: true });
   }
 
@@ -455,7 +389,7 @@ async function runLocalFallbackCoach(
     lower,
   );
 
-  if ((reportsFingerStiffness || reportsFatigue || explicitReadinessCmd) && !wantsSendNote) {
+  if (reportsFingerStiffness || reportsFatigue || explicitReadinessCmd) {
     const fingerStiffness: 1 | 2 | 3 | 4 | 5 = /\b(sharp|severe|very stiff|pain|hurt|can't crimp|1\/5)\b/.test(
       lower,
     )
@@ -630,8 +564,6 @@ function composeLocalReply(
   const readinessCall = executed.find((e) => e.name === 'log_daily_readiness' && e.result.ok);
   const autoregCall = executed.find((e) => e.name === 'apply_session_autoregulation' && e.result.ok);
   const crossCall = executed.find((e) => e.name === 'get_cross_app_context' && e.result.ok);
-  const sentNoteCall = executed.find((e) => e.name === 'leave_peer_coach_note' && e.result.ok);
-  const ackNoteCall = executed.find((e) => e.name === 'acknowledge_peer_coach_note' && e.result.ok);
   const sessionCall = executed.find((e) => e.name === 'log_climbing_session' && e.result.ok);
   const goalCall = executed.find((e) => e.name === 'update_training_goal_and_plan' && e.result.ok);
   const planCall = executed.find((e) => e.name === 'get_active_plan_summary' && e.result.ok);
@@ -657,14 +589,6 @@ function composeLocalReply(
     sections.push(
       `Autoregulated today's session to ${d.effectiveZone.toUpperCase()} zone: "${adj.title}" — ${adj.targetDurationMin} min @ RPE ${adj.targetRpe}. Blocks: ${blockNames}.${crossNote}`,
     );
-  }
-
-  if (ackNoteCall) {
-    sections.push(ackNoteCall.result.summary);
-  }
-
-  if (sentNoteCall) {
-    sections.push(sentNoteCall.result.summary);
   }
 
   if (crossCall?.result.data) {
@@ -800,12 +724,7 @@ export async function runCoachTurn({
   const crossAppAgentEnabled = context.crossLabSettings?.crossAppAgentEnabled !== false;
   const activeTools = crossAppAgentEnabled
     ? COACH_TOOL_DEFINITIONS
-    : COACH_TOOL_DEFINITIONS.filter(
-        (t) =>
-          t.function.name !== 'get_cross_app_context' &&
-          t.function.name !== 'acknowledge_peer_coach_note' &&
-          t.function.name !== 'leave_peer_coach_note',
-      );
+    : COACH_TOOL_DEFINITIONS.filter((t) => t.function.name !== 'get_cross_app_context');
 
   try {
     let finalReply = '';

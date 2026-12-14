@@ -6,11 +6,8 @@ import {
   hasLoggedCruxlabInjury,
   isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
-  mirrorConfirmedMemoriesToShared,
   normalizeCruxlabSessionToLoadEvent,
-  readSharedMemories,
   resolvePlannedSessionDate,
-  SHARED_MEMORIES_STORAGE_KEY,
   summarizeCrossAppForCruxlab,
 } from '../../lib/crossAppCoach';
 import { collectRecentCruxlabLoadEvents } from '../../lib/cloudSync';
@@ -199,59 +196,6 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
     expect(evaluateCruxlabHandoffNotes(demoSession, undefined, lowReadiness)).toEqual([]);
   });
 
-  it('deduplicates shared memories by normalized fact', () => {
-    const storeMap = new Map<string, string>();
-    const fakeStorage = {
-      getItem: (k: string) => storeMap.get(k) ?? null,
-      setItem: (k: string, v: string) => storeMap.set(k, v),
-      removeItem: (k: string) => storeMap.delete(k),
-    };
-    (globalThis as any).window = { localStorage: fakeStorage };
-
-    try {
-      fakeStorage.setItem(
-        SHARED_MEMORIES_STORAGE_KEY,
-        JSON.stringify([
-          {
-            id: 'peer-1',
-            source: 'biegatak',
-            category: 'preference',
-            fact: '  Avoid   full crimp on 10mm edges  ',
-            createdAt: '2026-12-01T00:00:00Z',
-            updatedAt: '2026-12-01T00:00:00Z',
-          },
-          {
-            id: 'peer-2',
-            source: 'biegatak',
-            category: 'preference',
-            fact: 'avoid full crimp on 10mm edges',
-            createdAt: '2026-12-02T00:00:00Z',
-            updatedAt: '2026-12-02T00:00:00Z',
-          },
-        ]),
-      );
-
-      const read = readSharedMemories();
-      expect(read).toHaveLength(1);
-      expect(read[0].id).toBe('peer-2');
-
-      const mirrored = mirrorConfirmedMemoriesToShared([
-        {
-          id: 'cl-mem-1',
-          source: 'cruxlab',
-          category: 'preference',
-          fact: 'Avoid full crimp on 10mm edges',
-          createdAt: '2026-12-03T00:00:00Z',
-          updatedAt: '2026-12-03T00:00:00Z',
-        },
-      ]);
-      expect(mirrored).toHaveLength(1);
-      expect(mirrored[0].id).toBe('cl-mem-1');
-    } finally {
-      delete (globalThis as any).window;
-    }
-  });
-
   it('uses planned session date & anchors occurredAt when checking off past sessions after midnight (#76)', () => {
     const postMidnightMs = Date.parse('2026-12-08T00:16:19Z');
     const captured: SessionLog[] = [];
@@ -262,13 +206,19 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
     try {
       const store = getClimbingStoreState();
       store.resetToDemo();
-      store.applyOrchestratedPlan({
+      const baseSnapshot = JSON.parse(store.exportStateJson());
+      baseSnapshot.activePlan = {
         id: 'plan-dec-test',
         athleteId: 'athlete-pawel',
         createdAt: '2026-12-07T08:00:00Z',
         goal: getClimbingStoreState().activeGoal,
         selectedModel: 'conjugate',
         modelRationale: 'Test plan',
+        orchestratedMeta: {
+          orchestratedBy: 'climbing',
+          origin: 'coach',
+          syncedAt: '2026-12-07T08:00:00Z',
+        },
         phases: [],
         banisterForecast: [],
         safetySummary: assessYouthAndFemaleSafety(DEMO_ATHLETE, []),
@@ -318,7 +268,8 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
             ],
           },
         ],
-      });
+      };
+      expect(store.importStateJson(JSON.stringify(baseSnapshot))).toBe(true);
 
       // Check off Monday 2026-12-07 session at 2026-12-08T00:16:19Z -> should record 2026-12-07!
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);

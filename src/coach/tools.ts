@@ -27,8 +27,6 @@ import {
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
 import type {
-  CoachingAppId,
-  CrossAppPeerNote,
   DailyReadiness,
   Discipline,
   GripType,
@@ -61,8 +59,6 @@ const VALID_GRIPS = new Set<GripType>([
   'sloper',
 ]);
 const VALID_MODELS = new Set<'auto' | PeriodizationModel>(['auto', 'block', 'conjugate', 'linear']);
-const VALID_PEER_APPS = new Set<Exclude<CoachingAppId, 'cruxlab'>>(['fieldwork', 'biegatak']);
-const VALID_PRIORITIES = new Set<CrossAppPeerNote['priority']>(['low', 'medium', 'high']);
 
 export const COACH_TOOL_DEFINITIONS: CoachToolDefinition[] = [
   {
@@ -221,55 +217,6 @@ export const COACH_TOOL_DEFINITIONS: CoachToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'acknowledge_peer_coach_note',
-      description:
-        'Acknowledges an incoming peer coach note from Fieldwork or BiegaTak by noteId once addressed.',
-      parameters: {
-        type: 'object',
-        properties: {
-          noteId: { type: 'string', description: 'The ID of the peer coach note to acknowledge.' },
-        },
-        required: ['noteId'],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'leave_peer_coach_note',
-      description:
-        'Sends a prioritized handoff note from CruxLab to the Fieldwork strength lab or BiegaTak running lab.',
-      parameters: {
-        type: 'object',
-        properties: {
-          toApp: { type: 'string', enum: ['fieldwork', 'biegatak'] },
-          category: {
-            type: 'string',
-            enum: [
-              'fatigue_warning',
-              'injury_caution',
-              'volume_adjustment',
-              'schedule_coordination',
-              'info',
-              'schedule_conflict',
-              'recovery_clear',
-              'goal_alignment',
-            ],
-          },
-          priority: { type: 'string', enum: ['low', 'medium', 'high'] },
-          message: { type: 'string', description: 'Concise actionable handoff message (<= 600 chars).' },
-          ttlHours: { type: 'number', minimum: 1, maximum: 720 },
-          dedupeKey: { type: 'string' },
-        },
-        required: ['toApp', 'category', 'priority', 'message'],
-        additionalProperties: false,
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
       name: 'apply_session_autoregulation',
       description:
         'Computes Green/Amber/Red autoregulated blocks, duration, RPE, and safety notes for today\'s next planned session factoring both daily readiness and cross-app Fieldwork/BiegaTak fatigue.',
@@ -307,17 +254,6 @@ function clampRating(value: unknown, fallback: 1 | 2 | 3 | 4 | 5): 1 | 2 | 3 | 4
   if (!Number.isFinite(n)) return fallback;
   const clamped = Math.max(1, Math.min(5, n));
   return clamped as 1 | 2 | 3 | 4 | 5;
-}
-
-function normalizePeerCategory(raw: unknown): CrossAppPeerNote['category'] {
-  const val = String(raw || '').trim().toLowerCase();
-  if (val === 'fatigue_warning') return 'fatigue_warning';
-  if (val === 'injury_caution') return 'injury_caution';
-  if (val === 'volume_adjustment') return 'volume_adjustment';
-  if (val === 'schedule_coordination' || val === 'schedule_conflict') return 'schedule_conflict';
-  if (val === 'recovery_clear') return 'recovery_clear';
-  if (val === 'info' || val === 'goal_alignment') return 'goal_alignment';
-  return 'fatigue_warning';
 }
 
 function parseGradeInput(label: string, preferLead: boolean): number | null {
@@ -803,6 +739,27 @@ export async function executeCoachTool(
         };
       }
 
+      const planMeta = context.activePlan?.orchestratedMeta;
+      const isMcpPlan =
+        planMeta?.origin === 'coach' ||
+        planMeta?.orchestratedBy === 'climbing' ||
+        planMeta?.orchestratedBy === 'coach';
+      if (
+        isMcpPlan &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm(
+          'You have an active MCP Coach Plan. Updating the goal and regenerating the plan will replace it with a local plan. Continue?',
+        )
+      ) {
+        return {
+          ok: false,
+          mutated: false,
+          summary: 'Cancelled: kept the active MCP Coach Plan intact.',
+          error: 'User declined replacing the active MCP Coach Plan.',
+        };
+      }
+
       context.updateGoalAndPlan(patch);
 
       const parts: string[] = [];
@@ -904,122 +861,6 @@ export async function executeCoachTool(
             cardioLoad: e.cardio_load ?? e.cardioLoad ?? 0,
             summary: e.summary,
           })),
-        },
-      };
-    }
-
-    case 'acknowledge_peer_coach_note': {
-      if (context.crossLabSettings?.crossAppAgentEnabled === false) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'Cross-Lab AI Agent is disabled in Settings.',
-          error: 'Cross-Lab AI Agent is currently disabled.',
-        };
-      }
-      const noteId = String(args.noteId || '').trim();
-      if (!noteId) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'noteId is required to acknowledge a peer coach note.',
-          error: 'noteId is required.',
-        };
-      }
-      await context.ackPeerNote(noteId);
-      return {
-        ok: true,
-        mutated: true,
-        summary: `Acknowledged peer coach note ${noteId}.`,
-        data: { noteId, acknowledged: true },
-      };
-    }
-
-    case 'leave_peer_coach_note': {
-      if (context.crossLabSettings?.crossAppAgentEnabled === false) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'Cross-Lab AI Agent is disabled in Settings.',
-          error: 'Cross-Lab AI Agent is currently disabled.',
-        };
-      }
-      const toApp = String(args.toApp || '').trim().toLowerCase() as Exclude<
-        CoachingAppId,
-        'cruxlab'
-      >;
-      if (!VALID_PEER_APPS.has(toApp)) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: `Invalid target app "${String(args.toApp || '')}".`,
-          error: 'toApp must be "fieldwork" or "biegatak".',
-        };
-      }
-      if (toApp === 'fieldwork' && context.crossLabSettings?.includeFieldworkLoad === false) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'Fieldwork cross-lab integration is disabled in Settings.',
-          error: 'Fieldwork cross-lab load & handoffs are disabled in Settings.',
-        };
-      }
-      if (toApp === 'biegatak' && context.crossLabSettings?.includeBiegatakLoad === false) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'BiegaTak cross-lab integration is disabled in Settings.',
-          error: 'BiegaTak cross-lab load & handoffs are disabled in Settings.',
-        };
-      }
-      const message = String(args.message || '').trim().slice(0, 600);
-      if (!message) {
-        return {
-          ok: false,
-          mutated: false,
-          summary: 'Peer coach note message is required.',
-          error: 'message is required.',
-        };
-      }
-      const rawPriority = String(args.priority || 'medium').trim().toLowerCase() as CrossAppPeerNote['priority'];
-      const priority: CrossAppPeerNote['priority'] = VALID_PRIORITIES.has(rawPriority)
-        ? rawPriority
-        : 'medium';
-      const category = normalizePeerCategory(args.category);
-      const ttlHours =
-        args.ttlHours !== undefined
-          ? Math.max(1, Math.min(720, Math.round(Number(args.ttlHours) || 48)))
-          : 48;
-      const dedupeKey =
-        typeof args.dedupeKey === 'string' && args.dedupeKey.trim()
-          ? args.dedupeKey.trim().slice(0, 128)
-          : `cl-coach-${toApp}-${category}-${todayIso()}`;
-
-      await context.createPeerNote({
-        toApp,
-        category,
-        priority,
-        message,
-        dedupeKey,
-        ttlHours,
-        context: {
-          source: 'cruxlab_ai_coach',
-          requestedCategory: String(args.category || category),
-          athleteName: context.athlete.name,
-        },
-      });
-
-      return {
-        ok: true,
-        mutated: true,
-        summary: `Sent ${priority}-priority ${category} note to ${toApp}: "${message.slice(0, 90)}${message.length > 90 ? '…' : ''}"`,
-        data: {
-          toApp,
-          category,
-          priority,
-          message,
-          ttlHours,
-          dedupeKey,
         },
       };
     }

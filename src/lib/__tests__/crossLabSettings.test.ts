@@ -142,13 +142,6 @@ describe('Cross-lab load & AI agent settings', () => {
     const getRes = await executeCoachTool('get_cross_app_context', { refresh: false }, context);
     expect(getRes.ok).toBe(false);
 
-    const sendRes = await executeCoachTool(
-      'leave_peer_coach_note',
-      { toApp: 'fieldwork', category: 'fatigue_warning', priority: 'high', message: 'Skip hangs' },
-      context,
-    );
-    expect(sendRes.ok).toBe(false);
-
     let capturedTools: { function: { name: string } }[] = [];
     const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body || '{}'));

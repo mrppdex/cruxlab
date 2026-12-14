@@ -3,7 +3,6 @@ import { AnalyticsLabView } from './components/AnalyticsLabView';
 import { AuthDialog } from './components/AuthDialog';
 import { CoachView } from './components/CoachView';
 import { CompetitionPrepView } from './components/CompetitionPrepView';
-import { CrossAppCalendarModal } from './components/CrossAppCalendarModal';
 import { DashboardView } from './components/DashboardView';
 import { HelpGlossaryView } from './components/HelpGlossaryView';
 import { Layout, type AppTabId } from './components/Layout';
@@ -15,7 +14,6 @@ import { assessYouthAndFemaleSafety } from './engine/safetyGuardrails';
 import { cloudSync, type CloudSyncStatus } from './lib/cloudSync';
 import {
   applyCrossAppToSafety,
-  evaluateCruxlabHandoffNotes,
   isDemoCruxlabAthlete,
   normalizeCruxlabSessionToLoadEvent,
   resolveCrossLabOptions,
@@ -51,7 +49,6 @@ export default function App() {
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(() => cloudSync.getStatus());
   const [crossAppContext, setCrossAppContext] = useState<CrossAppContextSummary | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
-  const [calendarOpen, setCalendarOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'invite' | 'recovery'>('signin');
   const [inviteToken, setInviteToken] = useState('');
 
@@ -68,7 +65,7 @@ export default function App() {
       onStateChange: () => {
         cloudSync.schedulePush();
       },
-      onSessionCompleted: (session, athlete, latestReadiness) => {
+      onSessionCompleted: (session, athlete) => {
         if (!cloudSync.getStatus().user) return;
         if (isDemoCruxlabAthlete(athlete) || String(session.id || '').startsWith('demo-')) {
           return;
@@ -82,53 +79,8 @@ export default function App() {
           return;
         }
         const ev = normalizeCruxlabSessionToLoadEvent(session, athlete);
-        const notes = crossLabSettings.crossAppAgentEnabled
-          ? evaluateCruxlabHandoffNotes(session, ev, latestReadiness).filter((n) => {
-              if (n.toApp === 'fieldwork' && !crossLabSettings.includeFieldworkLoad) return false;
-              if (n.toApp === 'biegatak' && !crossLabSettings.includeBiegatakLoad) return false;
-              return true;
-            })
-          : [];
         void cloudSync.pushLoadEvents([ev]).then(async () => {
-          for (const n of notes) {
-            await cloudSync.createPeerNote(n);
-          }
           await cloudSync.refreshCrossAppContext();
-        });
-      },
-      onReadinessLogged: (entry) => {
-        if (!cloudSync.getStatus().user || entry.fingerStiffness > 2) return;
-        const { crossLabSettings, athlete } = getClimbingStoreState();
-        if (isDemoCruxlabAthlete(athlete)) return;
-        if (!crossLabSettings.crossAppAgentEnabled || !crossLabSettings.includeFieldworkLoad) {
-          return;
-        }
-        void cloudSync
-          .createPeerNote({
-            fromApp: 'cruxlab',
-            toApp: 'fieldwork',
-            category: 'injury_caution',
-            priority: 'high',
-            message: `CruxLab readiness flagged finger stiffness (${entry.fingerStiffness}/5 on ${entry.date}). Hold off on weighted hangs and intense crimping.`,
-            context: { date: entry.date, fingerStiffness: entry.fingerStiffness },
-            dedupeKey: `cl-finger-stiff-${entry.date}`,
-            ttlHours: 72,
-          })
-          .then(() => cloudSync.refreshCrossAppContext());
-      },
-      onPlanAcceptanceDecision: ({ proposalId, decisions }) => {
-        if (!cloudSync.getStatus().user) return;
-        const acceptedCount = Object.values(decisions).filter((v) => v === 'accepted').length;
-        const rejectedCount = Object.values(decisions).filter((v) => v === 'rejected').length;
-        void cloudSync.createPeerNote({
-          fromApp: 'cruxlab',
-          toApp: 'sztab',
-          category: 'goal_alignment',
-          priority: rejectedCount > 0 ? 'medium' : 'low',
-          message: `CruxLab SZTAB proposal ${proposalId}: ${acceptedCount} accepted, ${rejectedCount} skipped.`,
-          context: { kind: 'plan_acceptance', proposalId, decisions },
-          dedupeKey: `cl-plan-accept-${proposalId}`,
-          ttlHours: 72,
         });
       },
     });
@@ -209,15 +161,12 @@ export default function App() {
         safety={safety}
         cloudStatus={cloudStatus}
         onOpenAuth={handleOpenAuth}
-        onOpenCalendar={() => setCalendarOpen(true)}
       >
         {activeTab === 'dashboard' && (
           <DashboardView
             store={store}
             onNavigate={handleSelectTab}
-            cloudStatus={cloudStatus}
             crossAppContext={crossAppContext}
-            onOpenAuth={handleOpenAuth}
           />
         )}
         {activeTab === 'plan' && <PlanStudioView />}
@@ -248,13 +197,6 @@ export default function App() {
         onAuthSuccess={() => {
           void cloudSync.refreshCrossAppContext();
         }}
-      />
-
-      <CrossAppCalendarModal
-        open={calendarOpen}
-        onClose={() => setCalendarOpen(false)}
-        crossAppContext={crossAppContext}
-        onNavigatePlan={() => handleSelectTab('plan')}
       />
     </>
   );

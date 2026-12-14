@@ -21,11 +21,7 @@ import {
   addDaysIsoStr,
   buildPlannedCompletionId,
   formatDublinIsoDateAndHour,
-  mergePendingSztabSessionsIntoPlan,
-  mirrorConfirmedMemoriesToShared,
   resolvePlannedSessionDate,
-  writeCruxlabDecisionsToSharedCalendar,
-  writeSztabAcceptanceDecisions,
 } from '../lib/crossAppCoach';
 import type {
   AthleteProfile,
@@ -36,9 +32,7 @@ import type {
   DailyReadiness,
   Discipline,
   GradeScale,
-  PendingSztabProposal,
   SessionLog,
-  SztabAcceptanceStatus,
   ThemeMode,
   TrainingGoal,
   TrainingPlan,
@@ -217,7 +211,6 @@ export interface PersistedData {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
-  pendingSztabProposal: PendingSztabProposal | null;
   coachMemories: CoachMemoryItem[];
   deletedMemoryIds: string[];
   coachSettings: CoachSettings;
@@ -234,9 +227,6 @@ export interface ExtendedClimbingStoreState extends ClimbingStoreState {
   updateCoachSettings: (patch: Partial<CoachSettings>) => void;
   appendCoachMessages: (messages: CoachMessage[]) => void;
   clearCoachHistory: () => void;
-  setPendingSztabProposal: (proposal: PendingSztabProposal | null) => void;
-  acceptPendingSztabSessions: (sessionIds?: string[]) => void;
-  rejectPendingSztabProposal: (sessionIds?: string[]) => void;
   addCoachMemory: (input: {
     category: CoachMemoryItem['category'];
     fact: string;
@@ -266,12 +256,22 @@ function buildInitialPlan(
   const latestBenchmark =
     benchmarks.length > 0 ? benchmarks[benchmarks.length - 1] : undefined;
 
-  return generateTrainingPlan({
+  const plan = generateTrainingPlan({
     athlete,
     goal,
     safety,
     latestBenchmark,
   });
+
+  return {
+    ...plan,
+    orchestratedMeta: {
+      orchestratedBy: 'athlete',
+      origin: 'athlete',
+      ownership: 'athlete_owned',
+      syncedAt: new Date().toISOString(),
+    },
+  };
 }
 
 function createDemoData(): PersistedData {
@@ -305,7 +305,6 @@ function createDemoData(): PersistedData {
     readinessLogs,
     activeGoal,
     activePlan,
-    pendingSztabProposal: null,
     coachMemories: [],
     deletedMemoryIds: [],
     coachSettings: { ...DEFAULT_COACH_SETTINGS },
@@ -402,12 +401,23 @@ function migratePersistedData(
     Boolean(parsed.activePlan?.goal?.discipline) &&
     parsed.activePlan!.goal.discipline !== activeGoal.discipline;
 
-  const isSztabOrchestrated = parsed.activePlan?.orchestratedMeta?.orchestratedBy === 'sztab';
+  const hasUserEdits =
+    parsed.hasUserEdits === true || (typeof parsed.updatedAt === 'number' && parsed.updatedAt > 0);
+  const meta = parsed.activePlan?.orchestratedMeta;
+  const isProtectedPlan =
+    Boolean(parsed.activePlan) &&
+    (meta?.origin === 'coach' ||
+      meta?.origin === 'prior_plan' ||
+      meta?.orchestratedBy === 'climbing' ||
+      meta?.orchestratedBy === 'coach' ||
+      meta?.orchestratedBy === 'sztab' ||
+      hasUserEdits);
+
   const shouldRebuildPlan =
     !parsed.activePlan ||
-    parsed.planCopyVersion !== CURRENT_PLAN_COPY_VERSION ||
-    (!isSztabOrchestrated &&
-      (athleteMissingDays ||
+    (!isProtectedPlan &&
+      (parsed.planCopyVersion !== CURRENT_PLAN_COPY_VERSION ||
+        athleteMissingDays ||
         goalMissingDays ||
         planMissingDays ||
         planDayCountMismatch ||
@@ -428,7 +438,7 @@ function migratePersistedData(
       parsed.sectionTimestamps && typeof parsed.sectionTimestamps === 'object'
         ? parsed.sectionTimestamps
         : {},
-    hasUserEdits: parsed.hasUserEdits === true || (typeof parsed.updatedAt === 'number' && parsed.updatedAt > 0),
+    hasUserEdits,
     theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : demo.theme,
     gradeScale: parsed.gradeScale ?? demo.gradeScale,
     athletes,
@@ -438,12 +448,6 @@ function migratePersistedData(
     readinessLogs,
     activeGoal,
     activePlan,
-    pendingSztabProposal:
-      parsed.pendingSztabProposal &&
-      typeof parsed.pendingSztabProposal === 'object' &&
-      Array.isArray(parsed.pendingSztabProposal.sessions)
-        ? parsed.pendingSztabProposal
-        : null,
     coachMemories: Array.isArray(parsed.coachMemories) ? parsed.coachMemories : [],
     deletedMemoryIds: Array.isArray(parsed.deletedMemoryIds)
       ? parsed.deletedMemoryIds.map(String)
@@ -486,10 +490,6 @@ export interface CruxLabSyncHooks {
   onStateChange?: () => void;
   onSessionCompleted?: (session: SessionLog, athlete: AthleteProfile, latestReadiness?: DailyReadiness) => void;
   onReadinessLogged?: (entry: DailyReadiness) => void;
-  onPlanAcceptanceDecision?: (payload: {
-    proposalId: string;
-    decisions: Record<string, SztabAcceptanceStatus>;
-  }) => void;
 }
 
 let syncHooks: CruxLabSyncHooks = {};
@@ -986,168 +986,6 @@ const actions = {
     });
   },
 
-  applyOrchestratedPlan(plan: TrainingPlan): void {
-    const now = Date.now();
-    const stampedPlan: TrainingPlan = {
-      ...plan,
-      orchestratedMeta: {
-        ...(plan.orchestratedMeta ?? { orchestratedBy: 'sztab', syncedAt: new Date(now).toISOString() }),
-        orchestratedBy: 'sztab',
-        syncedAt: plan.orchestratedMeta?.syncedAt || new Date(now).toISOString(),
-      },
-    };
-    setData((prev) => ({
-      ...prev,
-      activePlan: stampedPlan,
-      ...stampSections(prev, ['activePlan'], now),
-    }));
-  },
-
-  setPendingSztabProposal(proposal: PendingSztabProposal | null): void {
-    const now = Date.now();
-    setData((prev) => ({
-      ...prev,
-      pendingSztabProposal: proposal,
-      ...stampSections(prev, ['pendingSztabProposal'], now),
-    }));
-  },
-
-  acceptPendingSztabSessions(sessionIds?: string[]): void {
-    const now = Date.now();
-    const nowIso = new Date(now).toISOString();
-    let acceptancePayload: { proposalId: string; decisions: Record<string, SztabAcceptanceStatus> } | null = null;
-
-    setData((prev) => {
-      const proposal = prev.pendingSztabProposal;
-      if (!proposal || !Array.isArray(proposal.sessions) || proposal.sessions.length === 0) {
-        return prev;
-      }
-
-      const targetIds = new Set(
-        sessionIds && sessionIds.length > 0
-          ? sessionIds
-          : proposal.sessions
-              .filter((s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending')
-              .map((s) => s.id),
-      );
-      if (targetIds.size === 0) return prev;
-
-      const mergedPlan = mergePendingSztabSessionsIntoPlan(
-        prev.activePlan,
-        proposal,
-        targetIds,
-        nowIso,
-      );
-
-      const nextDecisions: Record<string, SztabAcceptanceStatus> = {
-        ...(proposal.decisions ?? {}),
-      };
-      const ledgerEntries: Array<{ sessionId: string; date: string; status: SztabAcceptanceStatus }> = [];
-
-      const updatedSessions = proposal.sessions.map((s) => {
-        if (targetIds.has(s.id)) {
-          nextDecisions[s.id] = 'accepted';
-          ledgerEntries.push({
-            sessionId: s.id,
-            date: s.sessionDate,
-            status: 'accepted',
-          });
-          return {
-            ...s,
-            acceptanceStatus: 'accepted' as const,
-            decidedAt: nowIso,
-          };
-        }
-        return s;
-      });
-
-      writeSztabAcceptanceDecisions(proposal.proposalId, ledgerEntries, nowIso);
-      writeCruxlabDecisionsToSharedCalendar(proposal, nextDecisions, nowIso);
-      acceptancePayload = { proposalId: proposal.proposalId, decisions: nextDecisions };
-
-      const hasRemainingPending = updatedSessions.some(
-        (s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending',
-      );
-
-      return {
-        ...prev,
-        activePlan: mergedPlan,
-        pendingSztabProposal: hasRemainingPending
-          ? { ...proposal, sessions: updatedSessions, decisions: nextDecisions }
-          : null,
-        ...stampSections(prev, ['activePlan', 'pendingSztabProposal'], now),
-      };
-    });
-
-    if (acceptancePayload) {
-      syncHooks.onPlanAcceptanceDecision?.(acceptancePayload);
-    }
-  },
-
-  rejectPendingSztabProposal(sessionIds?: string[]): void {
-    const now = Date.now();
-    const nowIso = new Date(now).toISOString();
-    let acceptancePayload: { proposalId: string; decisions: Record<string, SztabAcceptanceStatus> } | null = null;
-
-    setData((prev) => {
-      const proposal = prev.pendingSztabProposal;
-      if (!proposal || !Array.isArray(proposal.sessions) || proposal.sessions.length === 0) {
-        return prev;
-      }
-
-      const targetIds = new Set(
-        sessionIds && sessionIds.length > 0
-          ? sessionIds
-          : proposal.sessions
-              .filter((s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending')
-              .map((s) => s.id),
-      );
-      if (targetIds.size === 0) return prev;
-
-      const nextDecisions: Record<string, SztabAcceptanceStatus> = {
-        ...(proposal.decisions ?? {}),
-      };
-      const ledgerEntries: Array<{ sessionId: string; date: string; status: SztabAcceptanceStatus }> = [];
-
-      const updatedSessions = proposal.sessions.map((s) => {
-        if (targetIds.has(s.id)) {
-          nextDecisions[s.id] = 'rejected';
-          ledgerEntries.push({
-            sessionId: s.id,
-            date: s.sessionDate,
-            status: 'rejected',
-          });
-          return {
-            ...s,
-            acceptanceStatus: 'rejected' as const,
-            decidedAt: nowIso,
-          };
-        }
-        return s;
-      });
-
-      writeSztabAcceptanceDecisions(proposal.proposalId, ledgerEntries, nowIso);
-      writeCruxlabDecisionsToSharedCalendar(proposal, nextDecisions, nowIso);
-      acceptancePayload = { proposalId: proposal.proposalId, decisions: nextDecisions };
-
-      const hasRemainingPending = updatedSessions.some(
-        (s) => !s.acceptanceStatus || s.acceptanceStatus === 'pending',
-      );
-
-      return {
-        ...prev,
-        pendingSztabProposal: hasRemainingPending
-          ? { ...proposal, sessions: updatedSessions, decisions: nextDecisions }
-          : null,
-        ...stampSections(prev, ['pendingSztabProposal'], now),
-      };
-    });
-
-    if (acceptancePayload) {
-      syncHooks.onPlanAcceptanceDecision?.(acceptancePayload);
-    }
-  },
-
   addCoachMemory(input: {
     category: CoachMemoryItem['category'];
     fact: string;
@@ -1168,7 +1006,6 @@ const actions = {
     setData((prev) => {
       const nextMemories = [...prev.coachMemories, item];
       const nextDeleted = prev.deletedMemoryIds.filter((id) => id !== item.id);
-      mirrorConfirmedMemoriesToShared(nextMemories, nextDeleted);
       return {
         ...prev,
         coachMemories: nextMemories,
@@ -1196,7 +1033,6 @@ const actions = {
             }
           : m,
       );
-      mirrorConfirmedMemoriesToShared(nextMemories, prev.deletedMemoryIds);
       return {
         ...prev,
         coachMemories: nextMemories,
@@ -1212,7 +1048,6 @@ const actions = {
       const nextDeleted = prev.deletedMemoryIds.includes(id)
         ? prev.deletedMemoryIds
         : [...prev.deletedMemoryIds, id];
-      mirrorConfirmedMemoriesToShared(nextMemories, nextDeleted);
       return {
         ...prev,
         coachMemories: nextMemories,

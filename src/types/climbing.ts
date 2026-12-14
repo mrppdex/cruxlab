@@ -231,35 +231,16 @@ export interface SessionBlock {
 
 export type SztabPriorityTier = 'primary_peak' | 'secondary_build' | 'maintenance' | 'excluded';
 
-export type SztabAcceptanceStatus = 'pending' | 'accepted' | 'rejected';
-
 export interface OrchestratedMeta {
-  orchestratedBy: 'sztab' | 'climbing' | 'athlete' | string;
+  orchestratedBy: 'climbing' | 'coach' | 'athlete' | 'sztab' | string;
   origin?: 'coach' | 'sync' | 'athlete' | 'prior_plan';
+  ownership?: 'athlete_owned' | 'coach_authored' | string;
   priorityTier?: SztabPriorityTier;
   rationale?: string;
   syncedAt: string;
   directiveId?: string;
   sessionDate?: string;
   proposalId?: string;
-}
-
-export interface PendingSztabSession extends PlannedSession {
-  sessionDate: string;
-  acceptanceStatus: SztabAcceptanceStatus;
-  decidedAt?: string;
-}
-
-export interface PendingSztabProposal {
-  proposalId: string;
-  pushedAt: string;
-  weekStartDate: string;
-  priorityTier?: SztabPriorityTier;
-  rationale?: string;
-  directiveId?: string;
-  plan: TrainingPlan;
-  sessions: PendingSztabSession[];
-  decisions?: Record<string, SztabAcceptanceStatus>;
 }
 
 export interface CoachMemoryItem {
@@ -297,17 +278,6 @@ export interface SharedCalendarSnapshot {
   proposalId?: string;
   sessions: SharedCalendarSession[];
 }
-
-export interface SztabAcceptanceLedgerEntry {
-  sessionId: string;
-  proposalId: string;
-  sport: 'biegatak' | 'fieldwork' | 'cruxlab';
-  date: string;
-  status: SztabAcceptanceStatus;
-  decidedAt: string;
-}
-
-export type SztabAcceptanceLedger = Record<string, SztabAcceptanceLedgerEntry>;
 
 export interface PlannedSession {
   id: string;
@@ -436,7 +406,6 @@ export interface ClimbingStoreState {
   readinessLogs: DailyReadiness[];
   activeGoal: TrainingGoal;
   activePlan: TrainingPlan | null;
-  pendingSztabProposal: PendingSztabProposal | null;
   coachMemories: CoachMemoryItem[];
   deletedMemoryIds: string[];
   crossLabSettings: CrossLabSettings;
@@ -452,7 +421,6 @@ export interface ClimbingStoreState {
   updateGoal: (patch: Partial<TrainingGoal>) => void;
   syncPreferredTrainingDays: (days: number[], syncAthleteAndPlan?: boolean) => void;
   regeneratePlan: () => void;
-  applyOrchestratedPlan: (plan: TrainingPlan) => void;
   togglePlannedSessionCompleted: (weekNumber: number, sessionId: string, nowOverride?: number) => void;
   updateCrossLabSettings: (patch: Partial<CrossLabSettings>) => void;
   resetToDemo: () => void;
