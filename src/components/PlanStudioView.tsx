@@ -133,6 +133,13 @@ export function PlanStudioView() {
     togglePlannedSessionCompleted,
   } = useClimbingStore();
 
+  const [completionPrompt, setCompletionPrompt] = useState<{
+    weekNumber: number;
+    sessionId: string;
+    durationMin: string;
+    rpe: string;
+  } | null>(null);
+
   const isYouth = athlete.age < 19;
   const isMasters = athlete.age >= 35;
 
@@ -1182,30 +1189,107 @@ export function PlanStudioView() {
                         <p className="text-xs text-[var(--text-secondary)]">{session.focus}</p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          togglePlannedSessionCompleted(selectedWeek.weekNumber, session.id)
-                        }
-                        aria-pressed={Boolean(session.completed)}
-                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                          session.completed
-                            ? 'border-[var(--accent-optimal)] bg-[var(--accent-optimal)] text-white'
-                            : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
-                        }`}
-                      >
-                        {session.completed ? (
-                          <>
-                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Completed
-                          </>
-                        ) : (
-                          <>
-                            <Circle className="h-3.5 w-3.5" aria-hidden="true" />
-                            Mark Done
-                          </>
-                        )}
-                      </button>
+                      {completionPrompt &&
+                      completionPrompt.weekNumber === selectedWeek.weekNumber &&
+                      completionPrompt.sessionId === session.id ? (
+                        <form
+                          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-2.5 py-1.5"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const actualDurationMin = Number(completionPrompt.durationMin);
+                            const actualRpe = Number(completionPrompt.rpe);
+                            togglePlannedSessionCompleted(
+                              selectedWeek.weekNumber,
+                              session.id,
+                              undefined,
+                              {
+                                ...(Number.isFinite(actualDurationMin) && actualDurationMin >= 1
+                                  ? { actualDurationMin }
+                                  : {}),
+                                ...(Number.isFinite(actualRpe) && actualRpe >= 1 && actualRpe <= 10
+                                  ? { actualRpe, rpeSource: 'athlete' }
+                                  : {}),
+                              },
+                            );
+                            setCompletionPrompt(null);
+                          }}
+                        >
+                          <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                            <span>Min</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={600}
+                              value={completionPrompt.durationMin}
+                              onChange={(e) =>
+                                setCompletionPrompt((p) => (p ? { ...p, durationMin: e.target.value } : p))
+                              }
+                              className="w-14 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                            />
+                          </label>
+                          <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                            <span>RPE</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={10}
+                              step={0.5}
+                              value={completionPrompt.rpe}
+                              onChange={(e) =>
+                                setCompletionPrompt((p) => (p ? { ...p, rpe: e.target.value } : p))
+                              }
+                              className="w-14 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                            />
+                          </label>
+                          <button
+                            type="submit"
+                            className="rounded bg-[var(--accent-optimal)] px-2 py-0.5 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCompletionPrompt(null)}
+                            className="rounded px-1.5 py-0.5 text-xs text-[var(--text-muted)] hover:underline cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (session.completed) {
+                              togglePlannedSessionCompleted(selectedWeek.weekNumber, session.id);
+                            } else {
+                              setCompletionPrompt({
+                                weekNumber: selectedWeek.weekNumber,
+                                sessionId: session.id,
+                                durationMin: String(session.targetDurationMin ?? 60),
+                                rpe: String(session.targetRpe ?? 7),
+                              });
+                            }
+                          }}
+                          aria-pressed={Boolean(session.completed)}
+                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                            session.completed
+                              ? 'border-[var(--accent-optimal)] bg-[var(--accent-optimal)] text-white'
+                              : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                          }`}
+                        >
+                          {session.completed ? (
+                            <>
+                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Completed
+                            </>
+                          ) : (
+                            <>
+                              <Circle className="h-3.5 w-3.5" aria-hidden="true" />
+                              Mark Done
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
 
                     {/* Load Telemetry & Safety Notes */}

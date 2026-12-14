@@ -363,8 +363,7 @@ export function normalizeCruxlabSessionToLoadEvent(
       );
   const isPlannedCheckbox =
     String(session.id || '').startsWith('planned-') &&
-    session.origin !== 'sync' &&
-    session.origin !== 'athlete';
+    session.origin !== 'sync';
   let occurredAt: string;
   let loggedAt = session.loggedAt;
   if (session.updatedAt && Number.isFinite(Number(session.updatedAt))) {
@@ -454,6 +453,13 @@ export function normalizeCruxlabSessionToLoadEvent(
       athleteName: athlete?.name ?? null,
       ...(session.origin ? { origin: session.origin } : {}),
       ...(loggedAt ? { loggedAt } : {}),
+      rpeSource:
+        session.rpeSource ??
+        (String(session.id || '').startsWith('planned-') ? 'planned' : 'athlete'),
+      ...(session.hangAddedKg !== undefined ? { hangAddedKg: session.hangAddedKg } : {}),
+      ...(session.hangSec !== undefined ? { hangSec: session.hangSec } : {}),
+      ...(session.bodyweightKg !== undefined ? { bodyweightKg: session.bodyweightKg } : {}),
+      ...(session.benchmarkTest ? { benchmarkTest: session.benchmarkTest } : {}),
     },
   };
 }

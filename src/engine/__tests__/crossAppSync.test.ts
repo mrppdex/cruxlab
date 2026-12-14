@@ -387,10 +387,55 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
     const events = collectRecentCruxlabLoadEvents(snap, Date.parse('2026-12-14T16:00:00Z'));
     expect(events.map((e) => e.externalEventId)).toEqual([
       'planned-w1-w1-d0',
-      'planned-w1-w1-d3',
-      'planned-w1-w1-d5',
+      'planned-plan-1-w1-2026-12-10-d3',
+      'planned-plan-1-w1-2026-12-12-d5',
     ]);
     expect(events.map((e) => e.localDate)).toEqual(['2026-12-07', '2026-12-10', '2026-12-12']);
     expect(events[0].occurredAt).toBe('2026-12-07T18:00:00.000Z');
+  });
+
+  it('propagates athlete RPE, actual minutes, rpeSource=athlete, and hang benchmark fields (#87, #88)', () => {
+    const store = getClimbingStoreState();
+    store.togglePlannedSessionCompleted(
+      1,
+      'w1-d0',
+      Date.parse('2026-12-07T19:30:00Z'),
+      {
+        actualRpe: 8.5,
+        actualDurationMin: 72,
+        rpeSource: 'athlete',
+        hangAddedKg: 14,
+        hangSec: 10,
+        bodyweightKg: 71.5,
+        benchmarkTest: 'maxhang_20mm_halfcrimp',
+      },
+    );
+    const updated = getClimbingStoreState();
+    const log = updated.sessionLogs.find((l) => l.date === '2026-12-07' && l.id.startsWith('planned-'));
+    expect(log).toBeTruthy();
+    expect(log?.rpe).toBe(8.5);
+    expect(log?.durationMin).toBe(72);
+    expect(log?.rpeSource).toBe('athlete');
+    expect(log?.origin).toBe('athlete');
+    expect(log?.hangAddedKg).toBe(14);
+    expect(log?.benchmarkTest).toBe('maxhang_20mm_halfcrimp');
+
+    const loadEv = normalizeCruxlabSessionToLoadEvent(log!, updated.athlete);
+    expect(loadEv.metadata?.rpeSource).toBe('athlete');
+    expect(loadEv.metadata?.hangAddedKg).toBe(14);
+    expect(loadEv.metadata?.hangSec).toBe(10);
+    expect(loadEv.metadata?.bodyweightKg).toBe(71.5);
+    expect(loadEv.metadata?.benchmarkTest).toBe('maxhang_20mm_halfcrimp');
+
+    const collected = collectRecentCruxlabLoadEvents(
+      {
+        ...updated,
+        hasUserEdits: true,
+        athlete: { ...updated.athlete, id: 'ath-pawel', name: 'Pawel' },
+      } as any,
+      Date.parse('2026-12-08T10:00:00Z'),
+    );
+    const dec07 = collected.filter((e) => e.localDate === '2026-12-07');
+    expect(dec07).toHaveLength(1);
   });
 });

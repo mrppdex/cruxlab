@@ -29,6 +29,7 @@ import type {
   TrainingPlan,
 } from '../types/climbing';
 import {
+  buildPlannedCompletionId,
   formatLocalIsoDate,
   isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
@@ -368,6 +369,7 @@ export function collectRecentCruxlabLoadEvents(
   const cutoffIso = formatLocalIsoDate(nowMs - 30 * 24 * 3600 * 1000);
 
   const byId = new Map<string, SessionLog>();
+  const coveredPlannedDates = new Set<string>();
   for (const s of snap.sessionLogs || []) {
     if (
       !s ||
@@ -378,17 +380,29 @@ export function collectRecentCruxlabLoadEvents(
       continue;
     }
     byId.set(String(s.id), s);
+    const dStr = String(s.date || '').slice(0, 10);
+    if (dStr) coveredPlannedDates.add(dStr);
   }
 
   // Also synthesize load events for any completed planned sessions in activePlan
   // that do not yet have a matching sessionLog (e.g. merged or checked off before log creation).
+  const planId = snap.activePlan?.id || 'plan';
   for (const week of snap.activePlan?.weeks || []) {
     for (const p of week?.sessions || []) {
       if (!p || !p.completed || !p.id) continue;
-      const deterministicId = `planned-w${week.weekNumber}-${p.id}`;
-      if (byId.has(deterministicId)) continue;
       const plannedDate = resolvePlannedSessionDate(week.startDate, p);
       if (!plannedDate || plannedDate < cutoffIso || plannedDate > todayLocal) continue;
+      const canonicalId = buildPlannedCompletionId(planId, week.weekNumber, plannedDate, p.dayOfWeek ?? 0);
+      const legacyId = `planned-w${week.weekNumber}-${p.id}`;
+      if (
+        (p.linkedLogId && byId.has(p.linkedLogId)) ||
+        byId.has(canonicalId) ||
+        byId.has(legacyId) ||
+        coveredPlannedDates.has(plannedDate)
+      ) {
+        continue;
+      }
+      coveredPlannedDates.add(plannedDate);
       const mappedDisc: SessionLog['discipline'] =
         p.discipline === 'recovery' ? 'mobility' : p.discipline;
       const firstGripBlock = (p.blocks || []).find((b) => b.edgeMm || b.gripType);
@@ -402,13 +416,15 @@ export function collectRecentCruxlabLoadEvents(
         avgEdgeMm,
         gripType,
       });
-      byId.set(deterministicId, {
-        id: deterministicId,
+      byId.set(canonicalId, {
+        id: canonicalId,
         date: plannedDate,
         discipline: mappedDisc,
         title: p.title,
         durationMin: p.targetDurationMin,
         rpe: p.targetRpe,
+        rpeSource: 'planned',
+        origin: 'athlete',
         srpe,
         fingerLoadIndex,
         avgEdgeMm,

@@ -84,6 +84,21 @@ export interface SessionLog {
   updatedAt?: number;
   origin?: 'coach' | 'sync' | 'athlete' | 'prior_plan';
   loggedAt?: string;
+  rpeSource?: 'athlete' | 'planned' | 'derived';
+  hangAddedKg?: number;
+  hangSec?: number;
+  bodyweightKg?: number;
+  benchmarkTest?: string;
+}
+
+export interface PlannedCompletionInput {
+  actualRpe?: number;
+  actualDurationMin?: number;
+  rpeSource?: 'athlete' | 'planned';
+  hangAddedKg?: number;
+  hangSec?: number;
+  bodyweightKg?: number;
+  benchmarkTest?: string;
 }
 
 export interface DailyReadiness {
@@ -421,7 +436,12 @@ export interface ClimbingStoreState {
   updateGoal: (patch: Partial<TrainingGoal>) => void;
   syncPreferredTrainingDays: (days: number[], syncAthleteAndPlan?: boolean) => void;
   regeneratePlan: () => void;
-  togglePlannedSessionCompleted: (weekNumber: number, sessionId: string, nowOverride?: number) => void;
+  togglePlannedSessionCompleted: (
+    weekNumber: number,
+    sessionId: string,
+    nowOverride?: number,
+    completionInput?: PlannedCompletionInput,
+  ) => void;
   updateCrossLabSettings: (patch: Partial<CrossLabSettings>) => void;
   resetToDemo: () => void;
 }

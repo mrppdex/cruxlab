@@ -157,6 +157,13 @@ export function DashboardView({
     togglePlannedSessionCompleted,
   } = store;
 
+  const [completionPrompt, setCompletionPrompt] = useState<{
+    weekNumber: number;
+    sessionId: string;
+    durationMin: string;
+    rpe: string;
+  } | null>(null);
+
   const latestBenchmark = benchmarks[benchmarks.length - 1];
   const latestReadiness = readinessLogs[readinessLogs.length - 1];
   const hasSessionLogs = sessionLogs.length > 0;
@@ -906,22 +913,99 @@ export function DashboardView({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    togglePlannedSessionCompleted(nextPlanned.weekNumber, nextPlanned.session.id)
-                  }
-                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    nextPlanned.session.completed
-                      ? 'bg-[var(--accent-optimal)] text-white'
-                      : 'bg-[var(--accent-primary)] text-[var(--text-inverse)] hover:opacity-90'
-                  }`}
-                >
-                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  <span>
-                    {nextPlanned.session.completed ? 'Completed' : 'Mark Session Completed'}
-                  </span>
-                </button>
+                {completionPrompt &&
+                completionPrompt.weekNumber === nextPlanned.weekNumber &&
+                completionPrompt.sessionId === nextPlanned.session.id ? (
+                  <form
+                    className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-3 py-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const actualDurationMin = Number(completionPrompt.durationMin);
+                      const actualRpe = Number(completionPrompt.rpe);
+                      togglePlannedSessionCompleted(
+                        nextPlanned.weekNumber,
+                        nextPlanned.session.id,
+                        undefined,
+                        {
+                          ...(Number.isFinite(actualDurationMin) && actualDurationMin >= 1
+                            ? { actualDurationMin }
+                            : {}),
+                          ...(Number.isFinite(actualRpe) && actualRpe >= 1 && actualRpe <= 10
+                            ? { actualRpe, rpeSource: 'athlete' }
+                            : {}),
+                        },
+                      );
+                      setCompletionPrompt(null);
+                    }}
+                  >
+                    <label className="flex items-center gap-1 text-xs text-[var(--text-secondary)]">
+                      <span>Min</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={600}
+                        value={completionPrompt.durationMin}
+                        onChange={(e) =>
+                          setCompletionPrompt((p) => (p ? { ...p, durationMin: e.target.value } : p))
+                        }
+                        className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1 text-xs text-[var(--text-secondary)]">
+                      <span>RPE</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        step={0.5}
+                        value={completionPrompt.rpe}
+                        onChange={(e) =>
+                          setCompletionPrompt((p) => (p ? { ...p, rpe: e.target.value } : p))
+                        }
+                        className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-xs font-mono-telemetry text-[var(--text-primary)]"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-[var(--accent-optimal)] px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCompletionPrompt(null)}
+                      className="rounded-lg px-2 py-1 text-xs text-[var(--text-muted)] hover:underline cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (nextPlanned.session.completed) {
+                        togglePlannedSessionCompleted(nextPlanned.weekNumber, nextPlanned.session.id);
+                      } else {
+                        setCompletionPrompt({
+                          weekNumber: nextPlanned.weekNumber,
+                          sessionId: nextPlanned.session.id,
+                          durationMin: String(nextPlanned.session.targetDurationMin ?? 60),
+                          rpe: String(nextPlanned.session.targetRpe ?? 7),
+                        });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                      nextPlanned.session.completed
+                        ? 'bg-[var(--accent-optimal)] text-white'
+                        : 'bg-[var(--accent-primary)] text-[var(--text-inverse)] hover:opacity-90'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {nextPlanned.session.completed ? 'Completed' : 'Mark Session Completed'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"

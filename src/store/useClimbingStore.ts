@@ -851,6 +851,7 @@ const actions = {
       fingerLoadIndex,
       updatedAt: now,
       origin: log.origin ?? 'athlete',
+      rpeSource: log.rpeSource ?? 'athlete',
     };
     setData((prev) => ({
       ...prev,
@@ -1057,7 +1058,12 @@ const actions = {
     });
   },
 
-  togglePlannedSessionCompleted(weekNumber: number, sessionId: string, nowOverride?: number): void {
+  togglePlannedSessionCompleted(
+    weekNumber: number,
+    sessionId: string,
+    nowOverride?: number,
+    completionInput?: import('../types/climbing').PlannedCompletionInput,
+  ): void {
     const now =
       typeof nowOverride === 'number' && Number.isFinite(nowOverride) ? nowOverride : Date.now();
     const dublin = formatDublinIsoDateAndHour(now);
@@ -1137,10 +1143,23 @@ const actions = {
           const firstGripBlock = (p.blocks || []).find((b: any) => b.edgeMm || b.gripType);
           const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
           const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
-          const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
+          const actualDurationMin =
+            completionInput?.actualDurationMin !== undefined &&
+            Number.isFinite(Number(completionInput.actualDurationMin))
+              ? Math.max(1, Math.min(1440, Math.round(Number(completionInput.actualDurationMin))))
+              : p.targetDurationMin;
+          const actualRpe =
+            completionInput?.actualRpe !== undefined &&
+            Number.isFinite(Number(completionInput.actualRpe))
+              ? Math.max(1, Math.min(10, Math.round(Number(completionInput.actualRpe) * 10) / 10))
+              : p.targetRpe;
+          const rpeSource: NonNullable<SessionLog['rpeSource']> =
+            completionInput?.rpeSource ??
+            (completionInput?.actualRpe !== undefined ? 'athlete' : 'planned');
+          const srpe = computeSessionSrpe(actualDurationMin, actualRpe);
           const fingerLoadIndex = computeFingerLoadIndex({
-            durationMin: p.targetDurationMin,
-            rpe: p.targetRpe,
+            durationMin: actualDurationMin,
+            rpe: actualRpe,
             discipline: mappedDisc,
             avgEdgeMm,
             gripType,
@@ -1150,30 +1169,41 @@ const actions = {
             date: sessionDate,
             discipline: mappedDisc,
             title: p.title,
-            durationMin: p.targetDurationMin,
-            rpe: p.targetRpe,
+            durationMin: actualDurationMin,
+            rpe: actualRpe,
+            rpeSource,
             srpe,
             fingerLoadIndex,
             avgEdgeMm,
             gripType,
+            ...(completionInput?.hangAddedKg !== undefined ? { hangAddedKg: completionInput.hangAddedKg } : {}),
+            ...(completionInput?.hangSec !== undefined ? { hangSec: completionInput.hangSec } : {}),
+            ...(completionInput?.bodyweightKg !== undefined ? { bodyweightKg: completionInput.bodyweightKg } : {}),
+            ...(completionInput?.benchmarkTest ? { benchmarkTest: completionInput.benchmarkTest } : {}),
             completed: true,
             updatedAt: now,
-            origin: 'coach',
+            origin: 'athlete',
             loggedAt: new Date(now).toISOString(),
           };
-          const existingIdx = prev.sessionLogs.findIndex(
-            (l) => l.id === deterministicId || l.id === legacyDeterministicId,
+          const withoutSameDatePlanned = prev.sessionLogs.filter(
+            (l) =>
+              l.id !== deterministicId &&
+              l.id !== legacyDeterministicId &&
+              !(String(l.id || '').startsWith('planned-') && String(l.date || '').slice(0, 10) === sessionDate),
           );
-          if (existingIdx >= 0) {
-            nextLogs = prev.sessionLogs.map((l, i) => (i === existingIdx ? newlyLoggedSession! : l));
-          } else {
-            nextLogs = [...prev.sessionLogs, newlyLoggedSession];
-          }
+          nextLogs = [...withoutSameDatePlanned, newlyLoggedSession];
           logsChanged = true;
         }
       } else if (p && !p.completed) {
         const filtered = prev.sessionLogs.filter(
-          (l) => l.id !== deterministicId && l.id !== legacyDeterministicId,
+          (l) =>
+            l.id !== deterministicId &&
+            l.id !== legacyDeterministicId &&
+            !(
+              String(l.id || '').startsWith('planned-') &&
+              plannedDate &&
+              String(l.date || '').slice(0, 10) === plannedDate
+            ),
         );
         if (filtered.length !== prev.sessionLogs.length) {
           nextLogs = filtered;
