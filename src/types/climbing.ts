@@ -82,6 +82,8 @@ export interface SessionLog {
   completed: boolean;
   notes?: string;
   updatedAt?: number;
+  origin?: 'coach' | 'sync' | 'athlete' | 'prior_plan';
+  loggedAt?: string;
 }
 
 export interface DailyReadiness {
@@ -232,7 +234,8 @@ export type SztabPriorityTier = 'primary_peak' | 'secondary_build' | 'maintenanc
 export type SztabAcceptanceStatus = 'pending' | 'accepted' | 'rejected';
 
 export interface OrchestratedMeta {
-  orchestratedBy: 'sztab';
+  orchestratedBy: 'sztab' | 'climbing' | 'athlete' | string;
+  origin?: 'coach' | 'sync' | 'athlete' | 'prior_plan';
   priorityTier?: SztabPriorityTier;
   rationale?: string;
   syncedAt: string;
@@ -321,6 +324,7 @@ export interface PlannedSession {
   safetyNotes: string[];
   studyIds: string[];
   completed?: boolean;
+  linkedLogId?: string;
   orchestratedMeta?: OrchestratedMeta;
 }
 

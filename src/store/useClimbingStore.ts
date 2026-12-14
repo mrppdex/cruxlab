@@ -18,7 +18,9 @@ import {
   computeReadinessScore,
 } from '../engine/safetyGuardrails';
 import {
-  formatLocalIsoDate,
+  addDaysIsoStr,
+  buildPlannedCompletionId,
+  formatDublinIsoDateAndHour,
   mergePendingSztabSessionsIntoPlan,
   mirrorConfirmedMemoriesToShared,
   resolvePlannedSessionDate,
@@ -848,6 +850,7 @@ const actions = {
       srpe,
       fingerLoadIndex,
       updatedAt: now,
+      origin: log.origin ?? 'athlete',
     };
     setData((prev) => ({
       ...prev,
@@ -1222,7 +1225,8 @@ const actions = {
   togglePlannedSessionCompleted(weekNumber: number, sessionId: string, nowOverride?: number): void {
     const now =
       typeof nowOverride === 'number' && Number.isFinite(nowOverride) ? nowOverride : Date.now();
-    const todayLocal = formatLocalIsoDate(new Date(now));
+    const dublin = formatDublinIsoDateAndHour(now);
+    const todayDublin = dublin.date;
     let newlyLoggedSession: SessionLog | null = null;
     let logsChanged = false;
     setData((prev) => {
@@ -1233,6 +1237,7 @@ const actions = {
         targetDurationMin: number;
         targetRpe: number;
         dayOfWeek: number;
+        linkedLogId?: string;
         orchestratedMeta?: { sessionDate?: string };
         blocks: { edgeMm?: number; gripType?: SessionLog['gripType'] }[];
         completed?: boolean;
@@ -1254,47 +1259,87 @@ const actions = {
       });
 
       let nextLogs = prev.sessionLogs;
-      const deterministicId = `planned-w${weekNumber}-${sessionId}`;
-      if (targetPlanned && (targetPlanned as any).completed) {
-        const p = targetPlanned as any;
-        const plannedDate = resolvePlannedSessionDate(targetWeekStartDate, p);
-        const sessionDate = plannedDate && plannedDate <= todayLocal ? plannedDate : todayLocal;
+      const legacyDeterministicId = `planned-w${weekNumber}-${sessionId}`;
+      const p = targetPlanned as any;
+      const plannedDate = p ? resolvePlannedSessionDate(targetWeekStartDate, p) : null;
+      const effectivePlannedDate = plannedDate || todayDublin;
+      const deterministicId = p
+        ? buildPlannedCompletionId(prev.activePlan.id, weekNumber, effectivePlannedDate, p.dayOfWeek ?? 0)
+        : legacyDeterministicId;
+
+      if (p && p.completed) {
+        const isPostMidnightRollover =
+          Boolean(plannedDate) &&
+          dublin.date === addDaysIsoStr(plannedDate!, 1) &&
+          dublin.hour < 4;
+        const sessionDate =
+          plannedDate && (plannedDate <= todayDublin || isPostMidnightRollover)
+            ? plannedDate
+            : todayDublin;
         const mappedDisc: SessionLog['discipline'] =
           p.discipline === 'recovery' ? 'mobility' : p.discipline;
-        const firstGripBlock = (p.blocks || []).find((b: any) => b.edgeMm || b.gripType);
-        const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
-        const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
-        const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
-        const fingerLoadIndex = computeFingerLoadIndex({
-          durationMin: p.targetDurationMin,
-          rpe: p.targetRpe,
-          discipline: mappedDisc,
-          avgEdgeMm,
-          gripType,
-        });
-        newlyLoggedSession = {
-          id: deterministicId,
-          date: sessionDate,
-          discipline: mappedDisc,
-          title: p.title,
-          durationMin: p.targetDurationMin,
-          rpe: p.targetRpe,
-          srpe,
-          fingerLoadIndex,
-          avgEdgeMm,
-          gripType,
-          completed: true,
-          updatedAt: now,
-        };
-        const existingIdx = prev.sessionLogs.findIndex((l) => l.id === deterministicId);
-        if (existingIdx >= 0) {
-          nextLogs = prev.sessionLogs.map((l, i) => (i === existingIdx ? newlyLoggedSession! : l));
+
+        // Check if an explicit manual log already exists for this date & discipline (or linkedLogId)
+        const existingManual = prev.sessionLogs.find(
+          (l) =>
+            !l.id.startsWith('planned-') &&
+            !l.id.startsWith('demo-') &&
+            ((p.linkedLogId && l.id === p.linkedLogId) ||
+              (l.date === sessionDate && l.discipline === mappedDisc)),
+        );
+
+        if (existingManual) {
+          for (const week of updatedWeeks) {
+            if (week.weekNumber !== weekNumber) continue;
+            for (const s of week.sessions) {
+              if (s.id === sessionId) {
+                s.linkedLogId = existingManual.id;
+              }
+            }
+          }
+          newlyLoggedSession = existingManual;
         } else {
-          nextLogs = [...prev.sessionLogs, newlyLoggedSession];
+          const firstGripBlock = (p.blocks || []).find((b: any) => b.edgeMm || b.gripType);
+          const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
+          const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
+          const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
+          const fingerLoadIndex = computeFingerLoadIndex({
+            durationMin: p.targetDurationMin,
+            rpe: p.targetRpe,
+            discipline: mappedDisc,
+            avgEdgeMm,
+            gripType,
+          });
+          newlyLoggedSession = {
+            id: deterministicId,
+            date: sessionDate,
+            discipline: mappedDisc,
+            title: p.title,
+            durationMin: p.targetDurationMin,
+            rpe: p.targetRpe,
+            srpe,
+            fingerLoadIndex,
+            avgEdgeMm,
+            gripType,
+            completed: true,
+            updatedAt: now,
+            origin: 'coach',
+            loggedAt: new Date(now).toISOString(),
+          };
+          const existingIdx = prev.sessionLogs.findIndex(
+            (l) => l.id === deterministicId || l.id === legacyDeterministicId,
+          );
+          if (existingIdx >= 0) {
+            nextLogs = prev.sessionLogs.map((l, i) => (i === existingIdx ? newlyLoggedSession! : l));
+          } else {
+            nextLogs = [...prev.sessionLogs, newlyLoggedSession];
+          }
+          logsChanged = true;
         }
-        logsChanged = true;
-      } else if (targetPlanned && !(targetPlanned as any).completed) {
-        const filtered = prev.sessionLogs.filter((l) => l.id !== deterministicId);
+      } else if (p && !p.completed) {
+        const filtered = prev.sessionLogs.filter(
+          (l) => l.id !== deterministicId && l.id !== legacyDeterministicId,
+        );
         if (filtered.length !== prev.sessionLogs.length) {
           nextLogs = filtered;
           logsChanged = true;

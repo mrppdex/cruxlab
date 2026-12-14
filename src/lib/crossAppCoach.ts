@@ -370,6 +370,44 @@ export function resolvePlannedSessionDate(
 /**
  * Normalize a completed CruxLab session into the shared training_load_events schema.
  */
+const DUBLIN_DATE_HOUR_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Dublin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  hour12: false,
+});
+
+export function formatDublinIsoDateAndHour(
+  dateInput: Date | number = new Date(),
+): { date: string; hour: number } {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  const parts = DUBLIN_DATE_HOUR_FORMATTER.formatToParts(safe);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    map[p.type] = p.value;
+  }
+  const rawHour = Number(map.hour);
+  return {
+    date: `${map.year}-${map.month}-${map.day}`,
+    hour: Number.isFinite(rawHour) ? rawHour % 24 : 0,
+  };
+}
+
+export function buildPlannedCompletionId(
+  planId: string | undefined,
+  weekNumber: number,
+  plannedDate: string,
+  dayOfWeek: number,
+): string {
+  const safePlan = String(planId || 'plan')
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, 32) || 'plan';
+  return `planned-${safePlan}-w${weekNumber}-${plannedDate}-d${dayOfWeek}`;
+}
+
 export function normalizeCruxlabSessionToLoadEvent(
   session: SessionLog,
   athlete?: AthleteProfile,
@@ -382,18 +420,28 @@ export function normalizeCruxlabSessionToLoadEvent(
           ? Number(session.updatedAt)
           : Date.now(),
       );
+  const isPlannedCheckbox =
+    String(session.id || '').startsWith('planned-') &&
+    session.origin !== 'sync' &&
+    session.origin !== 'athlete';
   let occurredAt: string;
+  let loggedAt = session.loggedAt;
   if (session.updatedAt && Number.isFinite(Number(session.updatedAt))) {
     const updDate = new Date(Number(session.updatedAt));
-    const updLocal = formatLocalIsoDate(updDate);
-    const updUtc = updDate.toISOString().slice(0, 10);
-    // Keep exact timestamp when updatedAt falls on the session's localDate;
-    // when checking off a past planned session (e.g. Dec 7 toggled at 00:16 UTC on Dec 8),
-    // anchor occurredAt to the session's localDate so occurredAt and localDate agree.
-    occurredAt =
-      updLocal === localDate || updUtc === localDate
-        ? updDate.toISOString()
-        : `${localDate}T18:00:00.000Z`;
+    const updIso = updDate.toISOString();
+    if (!loggedAt) loggedAt = updIso;
+    if (isPlannedCheckbox) {
+      const dublin = formatDublinIsoDateAndHour(updDate);
+      const nextDayAfterLocal = addDaysIsoStr(localDate, 1);
+      // Anchor only planned-checkbox completions when Europe/Dublin rolls past midnight (<04:00)
+      // or when ticking a past planned session; synced and manually logged times are never altered.
+      occurredAt =
+        dublin.date === localDate || (dublin.date === nextDayAfterLocal && dublin.hour >= 4)
+          ? (dublin.date === localDate ? updIso : `${localDate}T18:00:00.000Z`)
+          : `${localDate}T18:00:00.000Z`;
+    } else {
+      occurredAt = updIso;
+    }
   } else {
     occurredAt = `${localDate}T18:00:00.000Z`;
   }
@@ -463,6 +511,8 @@ export function normalizeCruxlabSessionToLoadEvent(
       gripType: session.gripType,
       avgEdgeMm: session.avgEdgeMm,
       athleteName: athlete?.name ?? null,
+      ...(session.origin ? { origin: session.origin } : {}),
+      ...(loggedAt ? { loggedAt } : {}),
     },
   };
 }
@@ -792,7 +842,7 @@ export const SHARED_CALENDAR_STORAGE_KEY = 'paweldos.sharedCalendar.v1';
 export const SZTAB_ACCEPTANCE_LEDGER_KEY = 'sztab_acceptance_ledger_v1';
 export const SHARED_MEMORIES_STORAGE_KEY = 'paweldos.sharedMemories.v1';
 
-function addDaysIsoStr(isoDate: string, deltaDays: number): string {
+export function addDaysIsoStr(isoDate: string, deltaDays: number): string {
   const base = new Date(`${isoDate.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(base.getTime())) return isoDate.slice(0, 10);
   base.setUTCDate(base.getUTCDate() + deltaDays);

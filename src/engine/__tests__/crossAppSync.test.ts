@@ -323,24 +323,43 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
       // Check off Monday 2026-12-07 session at 2026-12-08T00:16:19Z -> should record 2026-12-07!
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
       expect(captured).toHaveLength(1);
-      expect(captured[0].id).toBe('planned-w1-w1-d0');
+      expect(captured[0].id).toBe('planned-plan-dec-test-w1-2026-12-07-d0');
       expect(captured[0].date).toBe('2026-12-07');
 
       const loadEv = normalizeCruxlabSessionToLoadEvent(captured[0]);
       expect(loadEv.localDate).toBe('2026-12-07');
       expect(loadEv.occurredAt).toBe('2026-12-07T18:00:00.000Z');
+      expect(loadEv.metadata?.loggedAt).toBe('2026-12-08T00:16:19.000Z');
 
-      // Check off future Thursday 2026-12-10 session on 2026-12-08 -> should use local today (2026-12-08)
+      // Check off future Thursday 2026-12-10 session on 2026-12-08 -> should use Dublin today (2026-12-08)
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d3', Date.parse('2026-12-08T12:00:00Z'));
       expect(captured).toHaveLength(2);
       expect(captured[1].date).toBe(formatLocalIsoDate(Date.parse('2026-12-08T12:00:00Z')));
 
       // Uncheck removes the deterministic planned log; re-check re-emits onSessionCompleted
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
-      expect(getClimbingStoreState().sessionLogs.some((l) => l.id === 'planned-w1-w1-d0')).toBe(false);
+      expect(getClimbingStoreState().sessionLogs.some((l) => l.id === 'planned-plan-dec-test-w1-2026-12-07-d0')).toBe(false);
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
       expect(captured).toHaveLength(3);
       expect(captured[2].date).toBe('2026-12-07');
+
+      // Manual log on 2026-12-10 (lead) -> unchecking & re-checking w1-d3 links existing manual log without duplicating
+      getClimbingStoreState().addSessionLog({
+        date: '2026-12-08',
+        discipline: 'lead',
+        title: 'Manual Lead Session',
+        durationMin: 70,
+        rpe: 7,
+        avgEdgeMm: 20,
+        gripType: 'open_hand',
+        completed: true,
+      });
+      const beforeLinkCount = getClimbingStoreState().sessionLogs.length;
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d3', Date.parse('2026-12-08T12:00:00Z')); // uncheck
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d3', Date.parse('2026-12-08T12:00:00Z')); // re-check -> links manual
+      expect(getClimbingStoreState().sessionLogs.length).toBe(beforeLinkCount - 1);
+      const w1d3 = getClimbingStoreState().activePlan?.weeks[0]?.sessions.find((s) => s.id === 'w1-d3');
+      expect(w1d3?.linkedLogId).toBeTruthy();
     } finally {
       unreg();
       getClimbingStoreState().resetToDemo();
