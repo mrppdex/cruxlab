@@ -41,6 +41,19 @@ function addDaysIso(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/**
+ * Aligns an ISO calendar date (YYYY-MM-DD) backward to the Monday of its ISO week
+ * so week.startDate always aligns with dayOfWeek: 0 ('Mon') .. 6 ('Sun').
+ */
+export function alignToMondayIso(isoDate: string): string {
+  const clean = String(isoDate || '').slice(0, 10);
+  const d = new Date(`${clean}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return clean;
+  const mondayOffset = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - mondayOffset);
+  return d.toISOString().slice(0, 10);
+}
+
 function diffDaysIso(startIso: string, endIso: string): number {
   const start = new Date(`${startIso.slice(0, 10)}T00:00:00Z`).getTime();
   const end = new Date(`${endIso.slice(0, 10)}T00:00:00Z`).getTime();
@@ -540,9 +553,11 @@ export function generateTrainingPlan(params: {
   const weeksCount = Math.max(4, Math.min(24, Math.round(goal.weeksAvailable)));
   const totalDays = weeksCount * 7;
 
-  // Anchor plan so the final day aligns with goal.targetDate
-  const startDate =
-    params.startDate ?? addDaysIso(goal.targetDate, -(totalDays - 1));
+  // Anchor plan to Monday of the first week so every week.startDate is a Monday
+  // (matching dayOfWeek: 0 => Mon .. 6 => Sun) and the final week contains goal.targetDate.
+  const startDate = params.startDate
+    ? alignToMondayIso(params.startDate)
+    : addDaysIso(alignToMondayIso(goal.targetDate), -(weeksCount - 1) * 7);
 
   const { model, rationale } = selectPeriodizationModel(goal, athlete);
   const phases = buildMacrocyclePhases(weeksCount, model, goal);

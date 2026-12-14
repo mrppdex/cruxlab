@@ -322,6 +322,51 @@ const MODALITY_MAP: Record<SessionLog['discipline'], string> = {
   competition: 'climbing_competition',
 };
 
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+
+/**
+ * Formats a Date or epoch ms as a local calendar ISO date (YYYY-MM-DD),
+ * avoiding UTC rollover shifts (e.g. late-night sessions shifting to the next UTC day).
+ */
+export function formatLocalIsoDate(dateInput: Date | number = new Date()): string {
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) {
+    const fallback = new Date();
+    const y = fallback.getFullYear();
+    const m = String(fallback.getMonth() + 1).padStart(2, '0');
+    const day = String(fallback.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Resolves the scheduled YYYY-MM-DD date for a planned session from its orchestratedMeta
+ * or its week's startDate + dayOfWeek offset.
+ */
+export function resolvePlannedSessionDate(
+  weekStartDate: string | undefined,
+  session: Pick<PlannedSession, 'dayOfWeek' | 'orchestratedMeta'>,
+): string | null {
+  const explicit = session?.orchestratedMeta?.sessionDate;
+  if (typeof explicit === 'string' && ISO_DATE_PREFIX_RE.test(explicit.trim())) {
+    return explicit.trim().slice(0, 10);
+  }
+  if (
+    typeof weekStartDate === 'string' &&
+    ISO_DATE_PREFIX_RE.test(weekStartDate.trim()) &&
+    Number.isInteger(session?.dayOfWeek) &&
+    session.dayOfWeek >= 0 &&
+    session.dayOfWeek <= 6
+  ) {
+    return addDaysIsoStr(weekStartDate.trim().slice(0, 10), session.dayOfWeek);
+  }
+  return null;
+}
+
 /**
  * Normalize a completed CruxLab session into the shared training_load_events schema.
  */
@@ -329,10 +374,29 @@ export function normalizeCruxlabSessionToLoadEvent(
   session: SessionLog,
   athlete?: AthleteProfile,
 ): CrossAppLoadEvent {
-  const localDate = String(session.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
-  const occurredAt = session.updatedAt
-    ? new Date(session.updatedAt).toISOString()
-    : `${localDate}T18:00:00.000Z`;
+  const rawDate = typeof session.date === 'string' ? session.date.trim() : '';
+  const localDate = ISO_DATE_PREFIX_RE.test(rawDate)
+    ? rawDate.slice(0, 10)
+    : formatLocalIsoDate(
+        session.updatedAt && Number.isFinite(Number(session.updatedAt))
+          ? Number(session.updatedAt)
+          : Date.now(),
+      );
+  let occurredAt: string;
+  if (session.updatedAt && Number.isFinite(Number(session.updatedAt))) {
+    const updDate = new Date(Number(session.updatedAt));
+    const updLocal = formatLocalIsoDate(updDate);
+    const updUtc = updDate.toISOString().slice(0, 10);
+    // Keep exact timestamp when updatedAt falls on the session's localDate;
+    // when checking off a past planned session (e.g. Dec 7 toggled at 00:16 UTC on Dec 8),
+    // anchor occurredAt to the session's localDate so occurredAt and localDate agree.
+    occurredAt =
+      updLocal === localDate || updUtc === localDate
+        ? updDate.toISOString()
+        : `${localDate}T18:00:00.000Z`;
+  } else {
+    occurredAt = `${localDate}T18:00:00.000Z`;
+  }
   const durationMin = Math.max(1, Math.round(session.durationMin || 60));
   const rpe = Math.max(1, Math.min(10, Number(session.rpe || 7)));
   const srpe = Number(session.srpe || durationMin * rpe);
@@ -735,6 +799,15 @@ function addDaysIsoStr(isoDate: string, deltaDays: number): string {
   return base.toISOString().slice(0, 10);
 }
 
+function alignToMondayIsoStr(isoDate: string): string {
+  const clean = String(isoDate || '').slice(0, 10);
+  const base = new Date(`${clean}T00:00:00Z`);
+  if (Number.isNaN(base.getTime())) return clean;
+  const mondayOffset = (base.getUTCDay() + 6) % 7;
+  base.setUTCDate(base.getUTCDate() - mondayOffset);
+  return base.toISOString().slice(0, 10);
+}
+
 /**
  * Merges accepted SZTAB sessions into `activePlan` by date/dayOfWeek,
  * creating a clean orchestrated `TrainingPlan` if `activePlan` is null,
@@ -780,6 +853,7 @@ export function mergePendingSztabSessionsIntoPlan(
       targetFingerLoad: totalFinger,
       sessions: [],
     };
+    const alignedWeek1Start = alignToMondayIsoStr(proposal.weekStartDate || firstWeek.startDate);
     return {
       ...basePlan,
       orchestratedMeta: {
@@ -794,12 +868,17 @@ export function mergePendingSztabSessionsIntoPlan(
       weeks: [
         {
           ...firstWeek,
-          startDate: proposal.weekStartDate || firstWeek.startDate,
+          startDate: alignedWeek1Start,
           targetTotalLoad: totalSrpe,
           targetFingerLoad: totalFinger,
           sessions: acceptedSessions.sort((a, b) => a.dayOfWeek - b.dayOfWeek),
         },
-        ...(basePlan.weeks?.slice(1) ?? []),
+        ...(basePlan.weeks?.slice(1) ?? []).map((w, idx) => ({
+          ...w,
+          startDate: alignedWeek1Start
+            ? addDaysIsoStr(alignedWeek1Start, (idx + 1) * 7)
+            : alignToMondayIsoStr(w.startDate),
+        })),
       ],
     };
   }

@@ -2,15 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCrossAppToSafety,
   evaluateCruxlabHandoffNotes,
+  formatLocalIsoDate,
   hasLoggedCruxlabInjury,
   isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
   mirrorConfirmedMemoriesToShared,
   normalizeCruxlabSessionToLoadEvent,
   readSharedMemories,
+  resolvePlannedSessionDate,
   SHARED_MEMORIES_STORAGE_KEY,
   summarizeCrossAppForCruxlab,
 } from '../../lib/crossAppCoach';
+import { collectRecentCruxlabLoadEvents } from '../../lib/cloudSync';
+import {
+  getClimbingStoreState,
+  registerCruxLabSyncHooks,
+} from '../../store/useClimbingStore';
 import { assessYouthAndFemaleSafety } from '../safetyGuardrails';
 import { DEMO_ATHLETE } from '../../data/demoAthlete';
 import type { DailyReadiness, SessionLog } from '../../types/climbing';
@@ -243,5 +250,177 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
     } finally {
       delete (globalThis as any).window;
     }
+  });
+
+  it('uses planned session date & anchors occurredAt when checking off past sessions after midnight (#76)', () => {
+    const postMidnightMs = Date.parse('2026-12-08T00:16:19Z');
+    const captured: SessionLog[] = [];
+    const unreg = registerCruxLabSyncHooks({
+      onSessionCompleted: (sess) => captured.push(sess),
+    });
+
+    try {
+      const store = getClimbingStoreState();
+      store.resetToDemo();
+      store.applyOrchestratedPlan({
+        id: 'plan-dec-test',
+        athleteId: 'athlete-pawel',
+        createdAt: '2026-12-07T08:00:00Z',
+        goal: getClimbingStoreState().activeGoal,
+        selectedModel: 'conjugate',
+        modelRationale: 'Test plan',
+        phases: [],
+        banisterForecast: [],
+        safetySummary: assessYouthAndFemaleSafety(DEMO_ATHLETE, []),
+        weeks: [
+          {
+            weekNumber: 1,
+            startDate: '2026-12-07',
+            phaseName: 'Base',
+            phaseType: 'max_strength',
+            isDeload: false,
+            isTaper: false,
+            targetTotalLoad: 1200,
+            targetFingerLoad: 400,
+            sessions: [
+              {
+                id: 'w1-d0',
+                dayOfWeek: 0,
+                dayLabel: 'Mon',
+                discipline: 'boulder',
+                title: 'Boulder Limit',
+                focus: 'Limit moves',
+                targetDurationMin: 90,
+                targetRpe: 8,
+                estimatedSrpe: 720,
+                estimatedFingerLoad: 240,
+                blocks: [{ id: 'b1', name: 'Limit', category: 'bouldering', durationMin: 60, sets: 4, reps: 3, workSec: 10, restSec: 180, targetRpe: 8, instructions: 'Try hard', studyIds: [], edgeMm: 20, gripType: 'half_crimp' }],
+                safetyNotes: [],
+                studyIds: [],
+                completed: false,
+              },
+              {
+                id: 'w1-d3',
+                dayOfWeek: 3,
+                dayLabel: 'Thu',
+                discipline: 'lead',
+                title: 'Lead Capacity',
+                focus: 'Aerobic',
+                targetDurationMin: 80,
+                targetRpe: 7,
+                estimatedSrpe: 560,
+                estimatedFingerLoad: 180,
+                blocks: [],
+                safetyNotes: [],
+                studyIds: [],
+                completed: false,
+              },
+            ],
+          },
+        ],
+      });
+
+      // Check off Monday 2026-12-07 session at 2026-12-08T00:16:19Z -> should record 2026-12-07!
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
+      expect(captured).toHaveLength(1);
+      expect(captured[0].id).toBe('planned-w1-w1-d0');
+      expect(captured[0].date).toBe('2026-12-07');
+
+      const loadEv = normalizeCruxlabSessionToLoadEvent(captured[0]);
+      expect(loadEv.localDate).toBe('2026-12-07');
+      expect(loadEv.occurredAt).toBe('2026-12-07T18:00:00.000Z');
+
+      // Check off future Thursday 2026-12-10 session on 2026-12-08 -> should use local today (2026-12-08)
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d3', Date.parse('2026-12-08T12:00:00Z'));
+      expect(captured).toHaveLength(2);
+      expect(captured[1].date).toBe(formatLocalIsoDate(Date.parse('2026-12-08T12:00:00Z')));
+
+      // Uncheck removes the deterministic planned log; re-check re-emits onSessionCompleted
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
+      expect(getClimbingStoreState().sessionLogs.some((l) => l.id === 'planned-w1-w1-d0')).toBe(false);
+      getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d0', postMidnightMs);
+      expect(captured).toHaveLength(3);
+      expect(captured[2].date).toBe('2026-12-07');
+    } finally {
+      unreg();
+      getClimbingStoreState().resetToDemo();
+    }
+  });
+
+  it('backfills completed activePlan sessions (e.g. 10 & 12 Dec) missing from sessionLogs (#76)', () => {
+    const snap: any = {
+      hasUserEdits: true,
+      athlete: { ...DEMO_ATHLETE, id: 'athlete-real-pawel', name: 'Pawel' },
+      sessionLogs: [
+        {
+          id: 'planned-w1-w1-d0',
+          date: '2026-12-07',
+          discipline: 'boulder',
+          title: 'Monday Boulder',
+          durationMin: 90,
+          rpe: 8,
+          srpe: 720,
+          fingerLoadIndex: 240,
+          avgEdgeMm: 20,
+          gripType: 'half_crimp',
+          completed: true,
+          updatedAt: Date.parse('2026-12-08T00:16:19Z'),
+        },
+      ],
+      activePlan: {
+        id: 'plan-1',
+        weeks: [
+          {
+            weekNumber: 1,
+            startDate: '2026-12-07',
+            sessions: [
+              {
+                id: 'w1-d0',
+                dayOfWeek: 0,
+                dayLabel: 'Mon',
+                discipline: 'boulder',
+                title: 'Monday Boulder',
+                targetDurationMin: 90,
+                targetRpe: 8,
+                blocks: [],
+                completed: true,
+              },
+              {
+                id: 'w1-d3',
+                dayOfWeek: 3,
+                dayLabel: 'Thu',
+                discipline: 'boulder',
+                title: 'Thursday Boulder',
+                targetDurationMin: 75,
+                targetRpe: 7.5,
+                blocks: [],
+                completed: true,
+              },
+              {
+                id: 'w1-d5',
+                dayOfWeek: 5,
+                dayLabel: 'Sat',
+                discipline: 'lead',
+                title: 'Saturday Lead',
+                targetDurationMin: 90,
+                targetRpe: 7,
+                blocks: [],
+                completed: true,
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    expect(resolvePlannedSessionDate('2026-12-07', { dayOfWeek: 3 })).toBe('2026-12-10');
+    const events = collectRecentCruxlabLoadEvents(snap, Date.parse('2026-12-14T16:00:00Z'));
+    expect(events.map((e) => e.externalEventId)).toEqual([
+      'planned-w1-w1-d0',
+      'planned-w1-w1-d3',
+      'planned-w1-w1-d5',
+    ]);
+    expect(events.map((e) => e.localDate)).toEqual(['2026-12-07', '2026-12-10', '2026-12-12']);
+    expect(events[0].occurredAt).toBe('2026-12-07T18:00:00.000Z');
   });
 });

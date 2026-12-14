@@ -22,6 +22,7 @@ import {
 } from '../engine/safetyGuardrails';
 import {
   applyCrossAppToSafety,
+  formatLocalIsoDate,
   resolveCrossLabOptions,
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
@@ -298,7 +299,7 @@ export const COACH_TOOL_DEFINITIONS: CoachToolDefinition[] = [
 ];
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalIsoDate();
 }
 
 function clampRating(value: unknown, fallback: 1 | 2 | 3 | 4 | 5): 1 | 2 | 3 | 4 | 5 {

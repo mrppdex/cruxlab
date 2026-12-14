@@ -374,4 +374,49 @@ describe('planner & periodization engine', () => {
       }
     }
   });
+
+  it('aligns every week startDate to Monday even for mid-week targetDate or startDate (#74)', () => {
+    const loadSeries = computeEwmaAcwrSeries(DEMO_SESSION_LOGS);
+    const safety = assessYouthAndFemaleSafety(DEMO_ATHLETE, loadSeries);
+    const dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+    // Mid-week targetDate (Wednesday 2027-03-03)
+    const midWeekGoal: TrainingGoal = {
+      ...DEMO_GOAL,
+      id: 'goal-midweek-target',
+      targetDate: '2027-03-03',
+      weeksAvailable: 8,
+      tuneUpCompDates: [],
+    };
+    const planFromTarget = generateTrainingPlan({
+      athlete: DEMO_ATHLETE,
+      goal: midWeekGoal,
+      safety,
+      latestBenchmark: DEMO_BENCHMARKS[1],
+    });
+    expect(planFromTarget.weeks).toHaveLength(8);
+    for (const week of planFromTarget.weeks) {
+      const startDow = (new Date(`${week.startDate}T00:00:00Z`).getUTCDay() + 6) % 7;
+      expect(startDow).toBe(0); // Monday
+      for (const s of week.sessions) {
+        const sessDate = new Date(`${week.startDate}T00:00:00Z`);
+        sessDate.setUTCDate(sessDate.getUTCDate() + s.dayOfWeek);
+        const actualDow = (sessDate.getUTCDay() + 6) % 7;
+        expect(dayLabels[actualDow]).toBe(s.dayLabel);
+      }
+    }
+    // Final week contains the mid-week targetDate (2027-03-03 is in week starting 2027-03-01)
+    expect(planFromTarget.weeks[planFromTarget.weeks.length - 1].startDate).toBe('2027-03-01');
+
+    // Explicit mid-week startDate (Wednesday 2026-12-09)
+    const planFromStart = generateTrainingPlan({
+      athlete: DEMO_ATHLETE,
+      goal: midWeekGoal,
+      safety,
+      startDate: '2026-12-09',
+    });
+    expect(planFromStart.weeks[0].startDate).toBe('2026-12-07');
+    expect(planFromStart.weeks[1].startDate).toBe('2026-12-14');
+    expect(planFromStart.weeks[2].startDate).toBe('2026-12-21');
+  });
 });

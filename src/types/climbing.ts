@@ -449,7 +449,7 @@ export interface ClimbingStoreState {
   syncPreferredTrainingDays: (days: number[], syncAthleteAndPlan?: boolean) => void;
   regeneratePlan: () => void;
   applyOrchestratedPlan: (plan: TrainingPlan) => void;
-  togglePlannedSessionCompleted: (weekNumber: number, sessionId: string) => void;
+  togglePlannedSessionCompleted: (weekNumber: number, sessionId: string, nowOverride?: number) => void;
   updateCrossLabSettings: (patch: Partial<CrossLabSettings>) => void;
   resetToDemo: () => void;
 }

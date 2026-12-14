@@ -12,6 +12,10 @@ import {
   updateUser,
 } from '@netlify/identity';
 import {
+  computeFingerLoadIndex,
+  computeSessionSrpe,
+} from '../engine/loadModel';
+import {
   applyCruxLabRemoteSnapshot,
   getCruxLabSyncSnapshot,
 } from '../store/useClimbingStore';
@@ -21,12 +25,15 @@ import type {
   CrossAppLoadEvent,
   CrossAppPeerNote,
   OrchestratedMeta,
+  SessionLog,
   TrainingPlan,
 } from '../types/climbing';
 import {
+  formatLocalIsoDate,
   isDemoCruxlabAthlete,
   mergeCruxlabLocalAndRemote,
   normalizeCruxlabSessionToLoadEvent,
+  resolvePlannedSessionDate,
 } from './crossAppCoach';
 
 export interface CloudUser {
@@ -77,6 +84,7 @@ let currentStatus: CloudSyncStatus = {
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<void> | null = null;
 let initialized = false;
+let lastBackfilledFingerprint = '';
 
 function readRevision(): number {
   if (typeof window === 'undefined') return 0;
@@ -351,22 +359,84 @@ async function flushCrossAppQueue(): Promise<void> {
   }
 }
 
-async function backfillRecentUserSessions(): Promise<void> {
+export function collectRecentCruxlabLoadEvents(
+  snap: ReturnType<typeof getCruxLabSyncSnapshot>,
+  nowMs = Date.now(),
+): CrossAppLoadEvent[] {
+  if (!snap.hasUserEdits || isDemoCruxlabAthlete(snap.athlete)) return [];
+  const todayLocal = formatLocalIsoDate(nowMs);
+  const cutoffIso = formatLocalIsoDate(nowMs - 30 * 24 * 3600 * 1000);
+
+  const byId = new Map<string, SessionLog>();
+  for (const s of snap.sessionLogs || []) {
+    if (
+      !s ||
+      !s.completed ||
+      String(s.id || '').startsWith('demo-') ||
+      String(s.date || '').slice(0, 10) < cutoffIso
+    ) {
+      continue;
+    }
+    byId.set(String(s.id), s);
+  }
+
+  // Also synthesize load events for any completed planned sessions in activePlan
+  // that do not yet have a matching sessionLog (e.g. merged or checked off before log creation).
+  for (const week of snap.activePlan?.weeks || []) {
+    for (const p of week?.sessions || []) {
+      if (!p || !p.completed || !p.id) continue;
+      const deterministicId = `planned-w${week.weekNumber}-${p.id}`;
+      if (byId.has(deterministicId)) continue;
+      const plannedDate = resolvePlannedSessionDate(week.startDate, p);
+      if (!plannedDate || plannedDate < cutoffIso || plannedDate > todayLocal) continue;
+      const mappedDisc: SessionLog['discipline'] =
+        p.discipline === 'recovery' ? 'mobility' : p.discipline;
+      const firstGripBlock = (p.blocks || []).find((b) => b.edgeMm || b.gripType);
+      const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
+      const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
+      const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
+      const fingerLoadIndex = computeFingerLoadIndex({
+        durationMin: p.targetDurationMin,
+        rpe: p.targetRpe,
+        discipline: mappedDisc,
+        avgEdgeMm,
+        gripType,
+      });
+      byId.set(deterministicId, {
+        id: deterministicId,
+        date: plannedDate,
+        discipline: mappedDisc,
+        title: p.title,
+        durationMin: p.targetDurationMin,
+        rpe: p.targetRpe,
+        srpe,
+        fingerLoadIndex,
+        avgEdgeMm,
+        gripType,
+        completed: true,
+      });
+    }
+  }
+
+  return [...byId.values()]
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+    .slice(-30)
+    .map((s) => normalizeCruxlabSessionToLoadEvent(s, snap.athlete));
+}
+
+async function backfillRecentUserSessions({ force = false } = {}): Promise<void> {
   if (!currentStatus.user) return;
   const snap = getCruxLabSyncSnapshot();
-  if (!snap.hasUserEdits || isDemoCruxlabAthlete(snap.athlete)) return;
-  const cutoffIso = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-  const recentCompleted = (snap.sessionLogs || [])
-    .filter(
-      (s) =>
-        s.completed &&
-        !String(s.id || '').startsWith('demo-') &&
-        String(s.date || '') >= cutoffIso,
-    )
-    .slice(-20);
-  if (recentCompleted.length === 0) return;
-  const events = recentCompleted.map((s) => normalizeCruxlabSessionToLoadEvent(s, snap.athlete));
-  await cloudSync.pushLoadEvents(events);
+  const events = collectRecentCruxlabLoadEvents(snap);
+  if (events.length === 0) return;
+  const fingerprint = events
+    .map((e) => `${e.externalEventId}:${e.localDate}:${e.loadScore ?? 0}`)
+    .join('|');
+  if (!force && fingerprint === lastBackfilledFingerprint) return;
+  const pushed = await cloudSync.pushLoadEvents(events);
+  if (pushed) {
+    lastBackfilledFingerprint = fingerprint;
+  }
 }
 
 export async function storePasswordCredential(input: {
@@ -664,6 +734,7 @@ export const cloudSync = {
     emitStatus({ user: mapped, state: 'idle', available: true });
     await cloudSync.syncNow('hydrate');
     void cloudSync.hydrateCoachSecrets().catch(() => {});
+    await backfillRecentUserSessions({ force: true }).catch(() => {});
     await cloudSync.refreshCrossAppContext().catch(() => {});
     return mapped;
   },
@@ -684,6 +755,7 @@ export const cloudSync = {
     try {
       await logout();
     } finally {
+      lastBackfilledFingerprint = '';
       writeStoredDeepSeekKey('');
       writeStoredGeminiKey('');
       if (typeof window !== 'undefined') {
@@ -788,6 +860,9 @@ export const cloudSync = {
             throw err;
           }
         }
+        if (mode === 'push') {
+          await backfillRecentUserSessions().catch(() => {});
+        }
       } catch (err: any) {
         if (err?.status === 401) {
           emitStatus({ user: null, state: 'signed_out', error: null });
@@ -829,16 +904,18 @@ export const cloudSync = {
     }
   },
 
-  async pushLoadEvents(events: CrossAppLoadEvent[]): Promise<void> {
-    if (!events.length || !currentStatus.user) return;
+  async pushLoadEvents(events: CrossAppLoadEvent[]): Promise<boolean> {
+    if (!events.length || !currentStatus.user) return false;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       enqueueCrossAppOp({ type: 'load', events });
-      return;
+      return false;
     }
     try {
       await apiJson('/api/coach/load', { method: 'POST', body: JSON.stringify({ events }) });
+      return true;
     } catch {
       enqueueCrossAppOp({ type: 'load', events });
+      return false;
     }
   },
 

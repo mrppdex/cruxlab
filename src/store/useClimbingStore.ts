@@ -18,8 +18,10 @@ import {
   computeReadinessScore,
 } from '../engine/safetyGuardrails';
 import {
+  formatLocalIsoDate,
   mergePendingSztabSessionsIntoPlan,
   mirrorConfirmedMemoriesToShared,
+  resolvePlannedSessionDate,
   writeCruxlabDecisionsToSharedCalendar,
   writeSztabAcceptanceDecisions,
 } from '../lib/crossAppCoach';
@@ -1217,9 +1219,12 @@ const actions = {
     });
   },
 
-  togglePlannedSessionCompleted(weekNumber: number, sessionId: string): void {
-    const now = Date.now();
+  togglePlannedSessionCompleted(weekNumber: number, sessionId: string, nowOverride?: number): void {
+    const now =
+      typeof nowOverride === 'number' && Number.isFinite(nowOverride) ? nowOverride : Date.now();
+    const todayLocal = formatLocalIsoDate(new Date(now));
     let newlyLoggedSession: SessionLog | null = null;
+    let logsChanged = false;
     setData((prev) => {
       if (!prev.activePlan) return prev;
       let targetPlanned: {
@@ -1227,12 +1232,16 @@ const actions = {
         title: string;
         targetDurationMin: number;
         targetRpe: number;
+        dayOfWeek: number;
+        orchestratedMeta?: { sessionDate?: string };
         blocks: { edgeMm?: number; gripType?: SessionLog['gripType'] }[];
         completed?: boolean;
       } | null = null;
+      let targetWeekStartDate: string | undefined;
 
       const updatedWeeks = prev.activePlan.weeks.map((week) => {
         if (week.weekNumber !== weekNumber) return week;
+        targetWeekStartDate = week.startDate;
         return {
           ...week,
           sessions: week.sessions.map((s) => {
@@ -1247,37 +1256,48 @@ const actions = {
       let nextLogs = prev.sessionLogs;
       const deterministicId = `planned-w${weekNumber}-${sessionId}`;
       if (targetPlanned && (targetPlanned as any).completed) {
-        const alreadyExists = prev.sessionLogs.some((l) => l.id === deterministicId);
-        if (!alreadyExists) {
-          const p = targetPlanned as any;
-          const mappedDisc: SessionLog['discipline'] =
-            p.discipline === 'recovery' ? 'mobility' : p.discipline;
-          const firstGripBlock = (p.blocks || []).find((b: any) => b.edgeMm || b.gripType);
-          const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
-          const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
-          const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
-          const fingerLoadIndex = computeFingerLoadIndex({
-            durationMin: p.targetDurationMin,
-            rpe: p.targetRpe,
-            discipline: mappedDisc,
-            avgEdgeMm,
-            gripType,
-          });
-          newlyLoggedSession = {
-            id: deterministicId,
-            date: new Date(now).toISOString().slice(0, 10),
-            discipline: mappedDisc,
-            title: p.title,
-            durationMin: p.targetDurationMin,
-            rpe: p.targetRpe,
-            srpe,
-            fingerLoadIndex,
-            avgEdgeMm,
-            gripType,
-            completed: true,
-            updatedAt: now,
-          };
+        const p = targetPlanned as any;
+        const plannedDate = resolvePlannedSessionDate(targetWeekStartDate, p);
+        const sessionDate = plannedDate && plannedDate <= todayLocal ? plannedDate : todayLocal;
+        const mappedDisc: SessionLog['discipline'] =
+          p.discipline === 'recovery' ? 'mobility' : p.discipline;
+        const firstGripBlock = (p.blocks || []).find((b: any) => b.edgeMm || b.gripType);
+        const avgEdgeMm = firstGripBlock?.edgeMm ?? 20;
+        const gripType: SessionLog['gripType'] = firstGripBlock?.gripType ?? 'half_crimp';
+        const srpe = computeSessionSrpe(p.targetDurationMin, p.targetRpe);
+        const fingerLoadIndex = computeFingerLoadIndex({
+          durationMin: p.targetDurationMin,
+          rpe: p.targetRpe,
+          discipline: mappedDisc,
+          avgEdgeMm,
+          gripType,
+        });
+        newlyLoggedSession = {
+          id: deterministicId,
+          date: sessionDate,
+          discipline: mappedDisc,
+          title: p.title,
+          durationMin: p.targetDurationMin,
+          rpe: p.targetRpe,
+          srpe,
+          fingerLoadIndex,
+          avgEdgeMm,
+          gripType,
+          completed: true,
+          updatedAt: now,
+        };
+        const existingIdx = prev.sessionLogs.findIndex((l) => l.id === deterministicId);
+        if (existingIdx >= 0) {
+          nextLogs = prev.sessionLogs.map((l, i) => (i === existingIdx ? newlyLoggedSession! : l));
+        } else {
           nextLogs = [...prev.sessionLogs, newlyLoggedSession];
+        }
+        logsChanged = true;
+      } else if (targetPlanned && !(targetPlanned as any).completed) {
+        const filtered = prev.sessionLogs.filter((l) => l.id !== deterministicId);
+        if (filtered.length !== prev.sessionLogs.length) {
+          nextLogs = filtered;
+          logsChanged = true;
         }
       }
 
@@ -1285,7 +1305,7 @@ const actions = {
         ...prev,
         sessionLogs: nextLogs,
         activePlan: { ...prev.activePlan, weeks: updatedWeeks },
-        ...stampSections(prev, newlyLoggedSession ? ['activePlan', 'sessionLogs'] : ['activePlan'], now),
+        ...stampSections(prev, logsChanged ? ['activePlan', 'sessionLogs'] : ['activePlan'], now),
       };
     });
     if (newlyLoggedSession) {

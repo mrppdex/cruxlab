@@ -31,6 +31,7 @@ import { formatBlockTiming } from '../engine/sessionLibrary';
 import type { CloudSyncStatus } from '../lib/cloudSync';
 import {
   applyCrossAppToSafety,
+  formatLocalIsoDate,
   resolveCrossLabOptions,
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
@@ -275,7 +276,7 @@ export function DashboardView({
   const previewReadiness = useMemo(
     () =>
       computeReadinessScore({
-        date: new Date().toISOString().slice(0, 10),
+        date: formatLocalIsoDate(),
         ...readinessDraft,
       }),
     [readinessDraft],
@@ -309,7 +310,7 @@ export function DashboardView({
 
   const handleSaveReadiness = () => {
     logReadiness({
-      date: new Date().toISOString().slice(0, 10),
+      date: formatLocalIsoDate(),
       ...readinessDraft,
     });
     setZoneOverride(null);
