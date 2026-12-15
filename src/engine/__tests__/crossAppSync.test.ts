@@ -276,11 +276,19 @@ describe('CruxLab cloud sync & 3-lab cross-app coaching', () => {
       expect(captured).toHaveLength(1);
       expect(captured[0].id).toBe('planned-plan-dec-test-w1-2026-12-07-d0');
       expect(captured[0].date).toBe('2026-12-07');
+      expect(captured[0].plannedDate).toBe('2026-12-07');
+      expect(captured[0].completionSource).toBe('planned_checkbox');
+      expect(
+        getClimbingStoreState().sessionLogs.filter((l) => l.date === '2026-12-07' && l.id.startsWith('planned-')),
+      ).toHaveLength(1);
 
       const loadEv = normalizeCruxlabSessionToLoadEvent(captured[0]);
       expect(loadEv.localDate).toBe('2026-12-07');
       expect(loadEv.occurredAt).toBe('2026-12-07T18:00:00.000Z');
       expect(loadEv.metadata?.loggedAt).toBe('2026-12-08T00:16:19.000Z');
+      expect(loadEv.metadata?.title).toBe('Boulder Limit');
+      expect(loadEv.metadata?.plannedDate).toBe('2026-12-07');
+      expect(loadEv.metadata?.completionSource).toBe('planned_checkbox');
 
       // Check off future Thursday 2026-12-10 session on 2026-12-08 -> should use Dublin today (2026-12-08)
       getClimbingStoreState().togglePlannedSessionCompleted(1, 'w1-d3', Date.parse('2026-12-08T12:00:00Z'));

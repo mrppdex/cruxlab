@@ -89,6 +89,8 @@ export interface SessionLog {
   hangSec?: number;
   bodyweightKg?: number;
   benchmarkTest?: string;
+  plannedDate?: string;
+  completionSource?: string;
 }
 
 export interface PlannedCompletionInput {
@@ -99,6 +101,8 @@ export interface PlannedCompletionInput {
   hangSec?: number;
   bodyweightKg?: number;
   benchmarkTest?: string;
+  plannedDate?: string;
+  completionSource?: string;
 }
 
 export interface DailyReadiness {

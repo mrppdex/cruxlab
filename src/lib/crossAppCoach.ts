@@ -447,11 +447,14 @@ export function normalizeCruxlabSessionToLoadEvent(
     soreness: {},
     summary: `${durationMin}m CruxLab ${session.title} (RPE ${rpe}, finger ${fingerLoad}/100, upper ${upperBodyLoad}/100)`,
     metadata: {
+      title: session.title || '',
       discipline: session.discipline,
       gripType: session.gripType,
       avgEdgeMm: session.avgEdgeMm,
       athleteName: athlete?.name ?? null,
       ...(session.origin ? { origin: session.origin } : {}),
+      ...(session.plannedDate ? { plannedDate: session.plannedDate } : {}),
+      ...(session.completionSource ? { completionSource: session.completionSource } : {}),
       ...(loggedAt ? { loggedAt } : {}),
       rpeSource:
         session.rpeSource ??

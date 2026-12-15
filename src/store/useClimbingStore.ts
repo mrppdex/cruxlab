@@ -1167,6 +1167,8 @@ const actions = {
           newlyLoggedSession = {
             id: deterministicId,
             date: sessionDate,
+            plannedDate: sessionDate,
+            completionSource: 'planned_checkbox',
             discipline: mappedDisc,
             title: p.title,
             durationMin: actualDurationMin,
