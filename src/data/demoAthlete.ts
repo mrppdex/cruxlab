@@ -29,10 +29,12 @@ export const DEMO_ATHLETE: AthleteProfile = {
     'loading_pin',
     'force_gauge',
     'kilter_board',
+    'moonboard',
     'spray_wall',
     'lead_wall',
     'pullup_bar',
   ],
+  preferredBoard: 'auto',
   injuryNotes: 'Mild right A2 pulley soreness 4 months ago (resolved); monitor high-intensity full crimp volume.',
   menarcheAge: 13.4,
 };

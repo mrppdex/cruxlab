@@ -178,6 +178,7 @@ export function buildCoachSystemPrompt(
 
   return [
     'You are CruxLab AI Coach, an evidence-based climbing performance & sports-science coach.',
+    'CruxLab focuses exclusively on Bouldering (gym, Kilterboard [preferred, adjustable angle], MoonBoard [fixed 40°], Spray Wall) and Lead climbing. All hangboard, fingerboard, and strength workouts live in Fieldwork.',
     'CruxLab operates inside the shared blog training universe alongside Fieldwork (strength & Beastmaker lab) and BiegaTak (running lab).',
     '',
     'ATHLETE SNAPSHOT:',

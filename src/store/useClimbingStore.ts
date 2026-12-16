@@ -39,7 +39,7 @@ import type {
 } from '../types/climbing';
 
 const STORAGE_KEY = 'cruxlab_climbing_store_v1';
-const CURRENT_PLAN_COPY_VERSION = 2;
+const CURRENT_PLAN_COPY_VERSION = 3;
 const DEFAULT_TRAINING_DAYS: number[] = [0, 1, 2, 3, 4, 5];
 const COACH_HISTORY_MAX = 60;
 const VALID_COACH_MODELS: ReadonlySet<CoachModelId> = new Set([
@@ -586,6 +586,10 @@ const actions = {
       const disciplineChanged =
         patch.primaryDiscipline !== undefined &&
         nextPrimaryDiscipline !== prev.activeGoal.discipline;
+      const boardChanged =
+        patch.preferredBoard !== undefined ||
+        patch.kilterAngleDeg !== undefined ||
+        patch.equipmentAccess !== undefined;
 
       const updated: AthleteProfile = {
         ...prev.athlete,
@@ -596,13 +600,15 @@ const actions = {
       };
       const athletes = prev.athletes.map((a) => (a.id === updated.id ? updated : a));
 
-      if (!hasDaysPatch && !disciplineChanged) {
+      if (!hasDaysPatch && !disciplineChanged && !boardChanged) {
         return { ...prev, athlete: updated, athletes, ...stampSections(prev, ['athlete'], now) };
       }
 
       const nextGoal: TrainingGoal = {
         ...prev.activeGoal,
         ...(disciplineChanged ? { discipline: nextPrimaryDiscipline } : {}),
+        ...(patch.preferredBoard !== undefined ? { preferredBoard: patch.preferredBoard } : {}),
+        ...(patch.kilterAngleDeg !== undefined ? { kilterAngleDeg: patch.kilterAngleDeg } : {}),
         ...(hasDaysPatch
           ? {
               preferredTrainingDays: normalizedDays,
@@ -782,6 +788,12 @@ const actions = {
         sessionsPerWeek: normalizedDays.length,
         preferredTrainingDays: normalizedDays,
         preferredModel: 'auto',
+        ...(nextAthlete.preferredBoard !== undefined
+          ? { preferredBoard: nextAthlete.preferredBoard }
+          : {}),
+        ...(nextAthlete.kilterAngleDeg !== undefined
+          ? { kilterAngleDeg: nextAthlete.kilterAngleDeg }
+          : {}),
         tuneUpCompDates: [],
       };
 

@@ -16,19 +16,20 @@ import { computeBanisterForecast } from './loadModel';
 import { computeGapAnalysis } from './profiler';
 import { applySafetyGuardrailsToSession } from './safetyGuardrails';
 import {
+  buildBoardLimitSession,
+  buildBoardPowerSession,
+  buildBoardVolumeSession,
   buildBoulderLimitSession,
   buildBoulderPowerEnduranceSession,
   buildBoulderVolumeSession,
   buildIfscBoulderSimSession,
   buildIfscLeadSimSession,
-  buildIntermittentCfSession,
   buildLeadAnaerobicSession,
   buildLeadCapacitySession,
   buildLeadCruxPowerSession,
+  buildLeadDynamicCruxSession,
   buildLeadOnsightVolumeSession,
-  buildMaxFingerStrengthSession,
   buildMobilityAntagonistSession,
-  buildPowerRfdSession,
   buildTaperSharpenerSession,
   buildTuneUpCompSession,
   getDayLabel,
@@ -144,11 +145,14 @@ function buildMacrocyclePhases(
 
     phases.push({
       id: 'phase-max',
-      name: 'Maximal Finger & Pulling Strength',
+      name: 'Limit Climbing & Max Recruitment',
       phaseType: 'max_strength',
       startWeek: cursor,
       endWeek: cursor + maxStrWeeks - 1,
-      focus: '18–20mm edge MVC recruitment and upper-body pulling force',
+      focus:
+        goal.discipline === 'lead'
+          ? 'Hard lead crux sequencing and high-intensity route links'
+          : 'Limit Kilterboard / MoonBoard / gym bouldering at high recruitment',
       volumeMultiplier: 0.95,
       intensityMultiplier: 1.0,
     });
@@ -156,14 +160,14 @@ function buildMacrocyclePhases(
 
     phases.push({
       id: 'phase-rfd',
-      name: 'Power & Rate of Force Development (RFD)',
+      name: 'Explosive Power & Dynamic Crux Latching',
       phaseType: 'power_rfd',
       startWeek: cursor,
       endWeek: cursor + powerWeeks - 1,
       focus:
         goal.discipline === 'lead'
-          ? '0–200ms explosive finger recruitment and lead crux power sequencing'
-          : '0–200ms explosive finger recruitment and limit bouldering',
+          ? 'Explosive feet-on lead crux recruitment and dynamic sequence linking'
+          : 'Explosive board deadpoints (Kilterboard / MoonBoard) and limit bouldering',
       volumeMultiplier: 0.9,
       intensityMultiplier: 1.05,
     });
@@ -172,16 +176,16 @@ function buildMacrocyclePhases(
     if (seWeeks > 0) {
       phases.push({
         id: 'phase-se',
-        name: goal.type === 'competition' ? 'Specificity & IFSC Simulation' : 'Strength-Endurance & Crux Specificity',
+        name: goal.type === 'competition' ? 'Specificity & IFSC Simulation' : 'Power-Endurance & Crux Specificity',
         phaseType: 'strength_endurance',
         startWeek: cursor,
         endWeek: cursor + seWeeks - 1,
         focus:
           goal.type === 'competition'
-            ? 'IFSC round pacing, W’/Critical Force repeaters, and onsight execution'
+            ? 'IFSC round pacing, board/route power-endurance, and onsight execution'
             : goal.discipline === 'boulder'
-              ? 'Critical Force repeaters, boulder 4×4 power-endurance, and limit project sending'
-              : 'Critical Force repeaters, 4x4 route tolerance, and redpoint project linking',
+              ? 'Board & spray-wall 4×4 power-endurance and limit project sending'
+              : '4×4 route tolerance, anaerobic capacity, and redpoint project linking',
         volumeMultiplier: 1.0,
         intensityMultiplier: 1.0,
       });
@@ -205,14 +209,14 @@ function buildMacrocyclePhases(
 
     phases.push({
       id: 'phase-conj-1',
-      name: 'Conjugate Accumulation (Strength + Volume)',
+      name: 'Conjugate Accumulation (Limit + Volume)',
       phaseType: 'max_strength',
       startWeek: cursor,
       endWeek: cursor + baseWeeks - 1,
       focus:
         goal.discipline === 'lead'
-          ? 'Concurrent max hangs, onsight lead volume, and aerobic capacity'
-          : 'Concurrent max hangs, boulder flash density, and aerobic capacity',
+          ? 'Concurrent lead crux power, onsight route volume, and aerobic capacity'
+          : 'Concurrent limit board bouldering, flash density, and movement variety',
       volumeMultiplier: 1.05,
       intensityMultiplier: 0.92,
     });
@@ -220,14 +224,14 @@ function buildMacrocyclePhases(
 
     phases.push({
       id: 'phase-conj-2',
-      name: 'Conjugate Intensification (RFD + Crux Power)',
+      name: 'Conjugate Intensification (Power + Crux Specificity)',
       phaseType: 'power_rfd',
       startWeek: cursor,
       endWeek: cursor + peakBuildWeeks - 1,
       focus:
         goal.discipline === 'lead'
-          ? 'Concurrent RFD pulls, lead crux power, and Critical Force repeaters'
-          : 'Concurrent RFD pulls, limit bouldering, and Critical Force repeaters',
+          ? 'Concurrent explosive lead crux moves, 4×4 route tolerance, and onsight tactics'
+          : 'Concurrent explosive board power, limit bouldering, and 4×4 boulder density',
       volumeMultiplier: 0.92,
       intensityMultiplier: 1.05,
     });
@@ -361,7 +365,7 @@ function selectSixDaySessionForSlot(
     if (slotIndex === 0) {
       return disc === 'lead'
         ? buildLeadCapacitySession(ctx)
-        : buildBoulderVolumeSession(ctx);
+        : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'primary' });
     }
     if (slotIndex === 1) {
       return disc === 'boulder'
@@ -369,7 +373,9 @@ function selectSixDaySessionForSlot(
         : buildLeadCapacitySession(ctx);
     }
     if (slotIndex === 3) {
-      return buildIntermittentCfSession(ctx);
+      return disc === 'lead'
+        ? buildLeadOnsightVolumeSession(ctx)
+        : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'secondary' });
     }
     if (slotIndex === 4) {
       return disc === 'boulder'
@@ -382,7 +388,11 @@ function selectSixDaySessionForSlot(
   }
 
   if (ctx.phaseType === 'max_strength') {
-    if (slotIndex === 0) return buildMaxFingerStrengthSession(ctx);
+    if (slotIndex === 0) {
+      return disc === 'lead'
+        ? buildLeadCruxPowerSession(ctx)
+        : buildBoardLimitSession({ ...ctx, boardSlotRole: 'primary' });
+    }
     if (slotIndex === 1) {
       return disc === 'lead'
         ? buildLeadCapacitySession(ctx)
@@ -391,12 +401,12 @@ function selectSixDaySessionForSlot(
     if (slotIndex === 3) {
       return disc === 'lead'
         ? buildLeadCruxPowerSession(ctx)
-        : buildBoulderLimitSession(ctx);
+        : buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' });
     }
     if (slotIndex === 4) {
       return disc === 'lead' || disc === 'combined'
         ? buildLeadCapacitySession(ctx)
-        : buildMobilityAntagonistSession(ctx);
+        : buildBoulderVolumeSession(ctx);
     }
     return disc === 'lead'
       ? buildLeadAnaerobicSession(ctx)
@@ -404,7 +414,11 @@ function selectSixDaySessionForSlot(
   }
 
   if (ctx.phaseType === 'power_rfd') {
-    if (slotIndex === 0) return buildPowerRfdSession(ctx);
+    if (slotIndex === 0) {
+      return disc === 'lead'
+        ? buildLeadDynamicCruxSession(ctx)
+        : buildBoardPowerSession({ ...ctx, boardSlotRole: 'primary' });
+    }
     if (slotIndex === 1) {
       return disc === 'lead'
         ? buildLeadCapacitySession(ctx)
@@ -413,7 +427,7 @@ function selectSixDaySessionForSlot(
     if (slotIndex === 3) {
       return disc === 'lead'
         ? buildLeadCruxPowerSession(ctx)
-        : buildBoulderLimitSession(ctx);
+        : buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' });
     }
     if (slotIndex === 4) {
       return disc === 'lead' || disc === 'combined'
@@ -427,7 +441,11 @@ function selectSixDaySessionForSlot(
   }
 
   // strength_endurance
-  if (slotIndex === 0) return buildIntermittentCfSession(ctx);
+  if (slotIndex === 0) {
+    return disc === 'lead'
+      ? buildLeadAnaerobicSession(ctx)
+      : buildBoulderPowerEnduranceSession({ ...ctx, boardSlotRole: 'endurance' });
+  }
   if (slotIndex === 1) {
     return disc === 'boulder'
       ? buildBoulderVolumeSession(ctx)
@@ -435,13 +453,13 @@ function selectSixDaySessionForSlot(
   }
   if (slotIndex === 3) {
     return disc === 'boulder'
-      ? buildBoulderPowerEnduranceSession(ctx)
+      ? buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' })
       : buildLeadAnaerobicSession(ctx);
   }
   if (slotIndex === 4) {
     return disc === 'lead' || disc === 'combined'
       ? buildLeadCapacitySession(ctx)
-      : buildMobilityAntagonistSession(ctx);
+      : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'primary' });
   }
   if (goal.type === 'competition') return compSimSession();
   return disc === 'lead'
@@ -488,40 +506,68 @@ function selectSessionForSlot(
 
   // Phase-driven session selection
   if (ctx.phaseType === 'anatomical_adaptation') {
-    if (slotIndex % 3 === 0) return disc === 'lead' ? buildLeadCapacitySession(ctx) : buildBoulderVolumeSession(ctx);
-    if (slotIndex % 3 === 1) return buildIntermittentCfSession(ctx);
+    if (slotIndex % 3 === 0) {
+      return disc === 'lead'
+        ? buildLeadCapacitySession(ctx)
+        : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'primary' });
+    }
+    if (slotIndex % 3 === 1) {
+      return disc === 'lead' ? buildLeadOnsightVolumeSession(ctx) : buildBoulderVolumeSession(ctx);
+    }
     return buildMobilityAntagonistSession(ctx);
   }
 
   if (ctx.phaseType === 'max_strength') {
-    if (slotIndex === 0) return buildMaxFingerStrengthSession(ctx);
+    if (slotIndex === 0) {
+      return disc === 'lead'
+        ? buildLeadCruxPowerSession(ctx)
+        : buildBoardLimitSession({ ...ctx, boardSlotRole: 'primary' });
+    }
     if (slotIndex === 1) {
       return disc === 'lead' ? buildLeadCapacitySession(ctx) : buildBoulderLimitSession(ctx);
     }
     if (slotIndex === 3) {
-      return disc === 'lead' ? buildLeadOnsightVolumeSession(ctx) : buildBoulderVolumeSession(ctx);
+      return disc === 'lead'
+        ? buildLeadOnsightVolumeSession(ctx)
+        : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'primary' });
     }
-    return disc === 'boulder' ? buildBoulderLimitSession(ctx) : buildLeadAnaerobicSession(ctx);
+    return disc === 'boulder'
+      ? buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' })
+      : buildLeadAnaerobicSession(ctx);
   }
 
   if (ctx.phaseType === 'power_rfd') {
-    if (slotIndex === 0) return buildPowerRfdSession(ctx);
+    if (slotIndex === 0) {
+      return disc === 'lead'
+        ? buildLeadDynamicCruxSession(ctx)
+        : buildBoardPowerSession({ ...ctx, boardSlotRole: 'primary' });
+    }
     if (slotIndex === 1) {
       return disc === 'lead' ? buildLeadAnaerobicSession(ctx) : buildBoulderLimitSession(ctx);
     }
-    if (slotIndex === 3) return buildIntermittentCfSession(ctx);
-    return disc === 'lead' ? buildLeadCruxPowerSession(ctx) : buildBoulderLimitSession(ctx);
+    if (slotIndex === 3) {
+      return disc === 'lead'
+        ? buildLeadOnsightVolumeSession(ctx)
+        : buildBoardVolumeSession({ ...ctx, boardSlotRole: 'primary' });
+    }
+    return disc === 'lead'
+      ? buildLeadCruxPowerSession(ctx)
+      : buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' });
   }
 
   // strength_endurance
-  if (slotIndex === 0) return buildIntermittentCfSession(ctx);
+  if (slotIndex === 0) {
+    return disc === 'lead'
+      ? buildLeadAnaerobicSession(ctx)
+      : buildBoulderPowerEnduranceSession({ ...ctx, boardSlotRole: 'endurance' });
+  }
   if (slotIndex === 1) {
-    return disc === 'boulder' ? buildBoulderVolumeSession(ctx) : buildLeadAnaerobicSession(ctx);
+    return disc === 'boulder' ? buildBoulderVolumeSession(ctx) : buildLeadCapacitySession(ctx);
   }
   if (slotIndex === 3) {
     return disc === 'boulder'
-      ? buildBoulderPowerEnduranceSession(ctx)
-      : buildLeadCapacitySession(ctx);
+      ? buildBoardLimitSession({ ...ctx, boardSlotRole: 'secondary' })
+      : buildLeadOnsightVolumeSession(ctx);
   }
   return disc === 'lead' ? buildLeadAnaerobicSession(ctx) : buildBoulderLimitSession(ctx);
 }
@@ -627,6 +673,8 @@ export function generateTrainingPlan(params: {
         athlete,
         isYouth: athlete.age < 19,
         discipline: goal.discipline,
+        preferredBoard: goal.preferredBoard ?? athlete.preferredBoard ?? 'auto',
+        kilterAngleDeg: goal.kilterAngleDeg ?? athlete.kilterAngleDeg,
       };
 
       let rawSession: PlannedSession;

@@ -25,7 +25,8 @@ export const COACH_SKILLS: CoachSkillDefinition[] = [
     description: 'Boulder-only progression, power/RFD, flash & limit bouldering with zero lead waste.',
     promptSnippet: [
       '[SKILL: Boulder Specialist]',
-      '- Prioritize explosive recruitment (200ms RFD), max finger MVC, limit bouldering (3-5 min full rest), flash volume, and boulder-specific 4x4/density intervals.',
+      '- CruxLab focuses strictly on climbing sessions (no standalone hangboard/strength workouts — those live in Fieldwork).',
+      '- Prioritize Kilterboard (preferred, adjustable angle by ability), MoonBoard (fixed 40°), Spray Wall, limit bouldering (3-5 min full rest), flash volume, and boulder 4x4/density circuits.',
       '- ZERO lead waste: NEVER prescribe lead climbing, rope endurance laps, ARC route mileage, or clipping drills to a boulder-only climber.',
       '- Frame grade progress in Font / V-scale and boulder flash-to-redpoint ratio.',
     ].join('\n'),
@@ -37,8 +38,8 @@ export const COACH_SKILLS: CoachSkillDefinition[] = [
     description: 'Route endurance, critical force, anaerobic capacity, pacing, and onsight tactics.',
     promptSnippet: [
       '[SKILL: Lead & Route Endurance]',
-      '- Prioritize forearm aerobic capillarization (Critical Force, 7s:3s repeaters), anaerobic capacity (W\' linked sequences), pacing, rest-position shaking, and onsight/redpoint route tactics.',
-      '- Balance intensity so forearm pump work complements rather than blunts high-end finger strength.',
+      '- CruxLab focuses strictly on climbing sessions (no standalone hangboard/strength workouts — those live in Fieldwork).',
+      '- Prioritize aerobic route capillarization (ARC continuous climbing), anaerobic 4x4 route intervals, crux sequencing, pacing, rest-position shaking, and onsight/redpoint tactics.',
       '- Frame grade progress in French / YDS and onsight-to-redpoint ratio.',
     ].join('\n'),
   },
@@ -84,7 +85,7 @@ export const COACH_SKILLS: CoachSkillDefinition[] = [
     description: 'Coordinates CruxLab climbing with Fieldwork strength lab and BiegaTak running lab.',
     promptSnippet: [
       '[SKILL: Cross-App Blog-Universe Coordination]',
-      '- CruxLab shares training load and coach handoff notes with Fieldwork (strength/Beastmaker lab) and BiegaTak (running lab).',
+      '- CruxLab handles Bouldering (Kilterboard preferred, MoonBoard 40° fixed, Spray Wall, gym) and Lead climbing. All hangboard, Beastmaker, and strength sessions live in Fieldwork.',
       '- Call `get_cross_app_context` to inspect recent 48h/7d Fieldwork finger/upper load and BiegaTak systemic running load for safety/readiness awareness.',
       '- Factor Fieldwork finger/upper fatigue or BiegaTak CNS fatigue into today\'s session via `apply_session_autoregulation`.',
     ].join('\n'),

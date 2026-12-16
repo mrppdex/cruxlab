@@ -441,6 +441,12 @@ export function CoachView({
         if (patch.targetLeadIrcra !== undefined) {
           goalPatch.targetLeadIrcra = patch.targetLeadIrcra;
         }
+        if (patch.preferredBoard !== undefined) {
+          goalPatch.preferredBoard = patch.preferredBoard;
+        }
+        if (patch.kilterAngleDeg !== undefined) {
+          goalPatch.kilterAngleDeg = patch.kilterAngleDeg === null ? undefined : patch.kilterAngleDeg;
+        }
         if (patch.preferredTrainingDays !== undefined) {
           goalPatch.preferredTrainingDays = patch.preferredTrainingDays;
         }

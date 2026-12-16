@@ -30,7 +30,7 @@ import {
 } from 'recharts';
 import { useClimbingStore } from '../store/useClimbingStore';
 import { formatBoulderAndLead } from '../engine/grades';
-import { formatBlockTiming } from '../engine/sessionLibrary';
+import { formatBlockTiming, formatBoardBadge } from '../engine/sessionLibrary';
 import {
   addDaysIsoStr,
   formatLocalIsoDate,
@@ -40,6 +40,7 @@ import { CitationBadge } from './CitationBadge';
 import { CoachPlanStatusBar, isMcpCoachPlan, resolvePlanOriginKind } from './CoachPlanStatusBar';
 import { TermTooltip } from './TermTooltip';
 import type {
+  ClimbingBoardType,
   Discipline,
   MacrocyclePhase,
   PeriodizationModel,
@@ -178,6 +179,13 @@ export function PlanStudioView() {
   const [preferredModel, setPreferredModel] = useState<'auto' | PeriodizationModel>(
     activeGoal.preferredModel
   );
+  const [preferredBoard, setPreferredBoard] = useState<'auto' | ClimbingBoardType>(
+    activeGoal.preferredBoard ?? athlete.preferredBoard ?? 'auto'
+  );
+  const [kilterAngleDeg, setKilterAngleDeg] = useState<string>(() => {
+    const val = activeGoal.kilterAngleDeg ?? athlete.kilterAngleDeg;
+    return typeof val === 'number' && Number.isFinite(val) ? String(val) : 'auto';
+  });
   const [tuneUpDates, setTuneUpDates] = useState<string[]>(activeGoal.tuneUpCompDates ?? []);
   const [newTuneUpDate, setNewTuneUpDate] = useState<string>('');
   const [selectedWeekNum, setSelectedWeekNum] = useState<number>(() => {
@@ -238,6 +246,15 @@ export function PlanStudioView() {
   useEffect(() => {
     setPreferredModel(activeGoal.preferredModel);
   }, [activeGoal.preferredModel]);
+
+  useEffect(() => {
+    setPreferredBoard(activeGoal.preferredBoard ?? athlete.preferredBoard ?? 'auto');
+  }, [activeGoal.preferredBoard, athlete.preferredBoard]);
+
+  useEffect(() => {
+    const val = activeGoal.kilterAngleDeg ?? athlete.kilterAngleDeg;
+    setKilterAngleDeg(typeof val === 'number' && Number.isFinite(val) ? String(val) : 'auto');
+  }, [activeGoal.kilterAngleDeg, athlete.kilterAngleDeg]);
 
   const handleDisciplineChange = (nextDisc: Discipline) => {
     if (
@@ -310,6 +327,8 @@ export function PlanStudioView() {
       sessionsPerWeek: selectedDays.length,
       preferredTrainingDays: selectedDays,
       preferredModel,
+      preferredBoard,
+      kilterAngleDeg: kilterAngleDeg === 'auto' ? undefined : Number(kilterAngleDeg),
       targetBoulderIrcra:
         goalType === 'difficulty_grade' && (discipline === 'boulder' || discipline === 'combined')
           ? targetBoulderIrcra
@@ -701,6 +720,60 @@ export function PlanStudioView() {
                 className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm font-mono-telemetry"
               />
             </div>
+
+            {discipline !== 'lead' && (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`${formId}-board`}
+                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    Preferred Board
+                  </label>
+                  <select
+                    id={`${formId}-board`}
+                    name="preferredBoard"
+                    value={preferredBoard}
+                    onChange={(e) => setPreferredBoard(e.target.value as 'auto' | ClimbingBoardType)}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                  >
+                    <option value="auto">Auto (Kilterboard Preferred)</option>
+                    <option value="kilterboard">Kilterboard (Adjustable)</option>
+                    <option value="moonboard">MoonBoard (40° Fixed)</option>
+                    <option value="spraywall">Spray Wall</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor={`${formId}-kilterAngle`}
+                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    Kilterboard Angle
+                  </label>
+                  <select
+                    id={`${formId}-kilterAngle`}
+                    name="kilterAngleDeg"
+                    value={kilterAngleDeg}
+                    onChange={(e) => setKilterAngleDeg(e.target.value)}
+                    disabled={preferredBoard === 'moonboard' || preferredBoard === 'spraywall'}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <option value="auto">Auto (by climber ability)</option>
+                    {[15, 20, 25, 30, 35, 40, 45, 50, 55, 60].map((deg) => (
+                      <option key={deg} value={String(deg)}>
+                        {deg}°
+                      </option>
+                    ))}
+                  </select>
+                  {preferredBoard === 'moonboard' && (
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      MoonBoard is fixed at 40°.
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
 
             <div className="flex flex-col gap-2 md:col-span-2 lg:col-span-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1182,6 +1255,16 @@ export function PlanStudioView() {
                             {session.targetDurationMin} min • <TermTooltip termId="rpe">RPE</TermTooltip>{' '}
                             {session.targetRpe}
                           </span>
+                          {session.boardType && (
+                            <span className="rounded bg-[var(--accent-boulder-soft)] border border-[var(--accent-boulder-border)] px-2 py-0.5 text-[11px] font-mono-telemetry font-semibold text-[var(--accent-boulder)]">
+                              {formatBoardBadge(session.boardType, session.boardAngleDeg, session.boardAngleFixed)}
+                            </span>
+                          )}
+                          {session.targetGradeRange && (
+                            <span className="rounded bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[11px] font-mono-telemetry text-[var(--text-secondary)]">
+                              Target {session.targetGradeRange}
+                            </span>
+                          )}
                         </div>
                         <h4 className="mt-1.5 font-display text-base font-bold text-[var(--text-primary)]">
                           {session.title}
@@ -1364,6 +1447,16 @@ export function PlanStudioView() {
                               {block.edgeMm !== undefined && (
                                 <span className="rounded bg-[var(--accent-lead-soft)] px-1.5 py-0.5 text-[var(--accent-lead)]">
                                   {block.edgeMm} mm
+                                </span>
+                              )}
+                              {block.boardType && (
+                                <span className="rounded bg-[var(--accent-boulder-soft)] px-1.5 py-0.5 text-[var(--accent-boulder)]">
+                                  {formatBoardBadge(block.boardType, block.boardAngleDeg, block.boardAngleFixed)}
+                                </span>
+                              )}
+                              {block.targetGradeRange && (
+                                <span className="rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                                  {block.targetGradeRange}
                                 </span>
                               )}
                               {block.gripType && (

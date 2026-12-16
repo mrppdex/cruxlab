@@ -419,4 +419,161 @@ describe('planner & periodization engine', () => {
     expect(planFromStart.weeks[1].startDate).toBe('2026-12-14');
     expect(planFromStart.weeks[2].startDate).toBe('2026-12-21');
   });
+
+  it('emits ZERO strength sessions or finger_strength/max_strength blocks across all disciplines, models, and day counts', () => {
+    const loadSeries = computeEwmaAcwrSeries(DEMO_SESSION_LOGS);
+    const safety = assessYouthAndFemaleSafety(DEMO_ATHLETE, loadSeries);
+
+    for (const discipline of ['boulder', 'lead', 'combined'] as const) {
+      for (const preferredModel of ['block', 'conjugate', 'linear'] as const) {
+        for (const sessionsPerWeek of [2, 3, 4, 5, 6] as const) {
+          const goal: TrainingGoal = {
+            id: `goal-no-strength-${discipline}-${preferredModel}-${sessionsPerWeek}`,
+            type: 'difficulty_grade',
+            discipline,
+            targetBoulderIrcra: 25,
+            targetLeadIrcra: 26,
+            targetDate: '2027-04-18',
+            weeksAvailable: 12,
+            sessionsPerWeek,
+            preferredModel,
+          };
+          const plan = generateTrainingPlan({
+            athlete: DEMO_ATHLETE,
+            goal,
+            safety,
+            latestBenchmark: DEMO_BENCHMARKS[1],
+          });
+          for (const week of plan.weeks) {
+            for (const session of week.sessions) {
+              expect(session.discipline).not.toBe('strength');
+              for (const block of session.blocks) {
+                expect(block.category).not.toBe('finger_strength');
+                expect(block.category).not.toBe('max_strength');
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('prefers Kilterboard by default, honors explicit kilterAngleDeg, and adjusts auto angle/difficulty by ability', () => {
+    const loadSeries = computeEwmaAcwrSeries(DEMO_SESSION_LOGS);
+    const safety = assessYouthAndFemaleSafety(DEMO_ATHLETE, loadSeries);
+
+    const beginner: AthleteProfile = {
+      ...DEMO_ATHLETE,
+      id: 'athlete-beg',
+      age: 26,
+      currentBoulderIrcra: 13,
+      flashBoulderIrcra: 11,
+      equipmentAccess: ['kilter_board', 'moonboard', 'spray_wall'],
+      preferredBoard: 'auto',
+    };
+    const elite: AthleteProfile = {
+      ...DEMO_ATHLETE,
+      id: 'athlete-elite',
+      age: 26,
+      currentBoulderIrcra: 25,
+      flashBoulderIrcra: 22,
+      equipmentAccess: ['kilter_board', 'moonboard', 'spray_wall'],
+      preferredBoard: 'auto',
+    };
+
+    const baseGoal: TrainingGoal = {
+      id: 'goal-kilter-auto',
+      type: 'difficulty_grade',
+      discipline: 'boulder',
+      targetBoulderIrcra: 20,
+      targetDate: '2027-04-18',
+      weeksAvailable: 12,
+      sessionsPerWeek: 4,
+      preferredModel: 'block',
+    };
+
+    const begPlan = generateTrainingPlan({ athlete: beginner, goal: baseGoal, safety });
+    const elitePlan = generateTrainingPlan({ athlete: elite, goal: baseGoal, safety });
+
+    const begKilter = begPlan.weeks.flatMap((w) => w.sessions).filter((s) => s.boardType === 'kilterboard');
+    const eliteKilter = elitePlan.weeks.flatMap((w) => w.sessions).filter((s) => s.boardType === 'kilterboard');
+
+    expect(begKilter.length).toBeGreaterThan(0);
+    expect(eliteKilter.length).toBeGreaterThan(0);
+    expect(eliteKilter[0].boardAngleDeg!).toBeGreaterThan(begKilter[0].boardAngleDeg!);
+    expect(begKilter[0].targetGradeRange).not.toBe(eliteKilter[0].targetGradeRange);
+
+    // Explicit kilterAngleDeg overrides auto angle
+    const explicitPlan = generateTrainingPlan({
+      athlete: elite,
+      goal: { ...baseGoal, preferredBoard: 'kilterboard', kilterAngleDeg: 30 },
+      safety,
+    });
+    const explicitKilter = explicitPlan.weeks.flatMap((w) => w.sessions).filter((s) => s.boardType === 'kilterboard');
+    expect(explicitKilter.length).toBeGreaterThan(0);
+    for (const s of explicitKilter) {
+      expect(s.boardAngleDeg).toBe(30);
+      expect(s.boardAngleFixed).toBe(false);
+    }
+  });
+
+  it('keeps MoonBoard fixed at 40° regardless of ability or kilterAngleDeg and supports Spray Wall', () => {
+    const loadSeries = computeEwmaAcwrSeries(DEMO_SESSION_LOGS);
+    const safety = assessYouthAndFemaleSafety(DEMO_ATHLETE, loadSeries);
+
+    const lowClimber: AthleteProfile = {
+      ...DEMO_ATHLETE,
+      id: 'athlete-moon-low',
+      age: 27,
+      currentBoulderIrcra: 14,
+      flashBoulderIrcra: 12,
+      equipmentAccess: ['moonboard'],
+    };
+
+    const moonPlan = generateTrainingPlan({
+      athlete: lowClimber,
+      goal: {
+        id: 'goal-moon',
+        type: 'difficulty_grade',
+        discipline: 'boulder',
+        targetBoulderIrcra: 17,
+        targetDate: '2027-04-18',
+        weeksAvailable: 12,
+        sessionsPerWeek: 4,
+        preferredModel: 'block',
+        preferredBoard: 'moonboard',
+        kilterAngleDeg: 55,
+      },
+      safety,
+    });
+    const moonSessions = moonPlan.weeks.flatMap((w) => w.sessions).filter((s) => s.boardType === 'moonboard');
+    expect(moonSessions.length).toBeGreaterThan(0);
+    for (const s of moonSessions) {
+      expect(s.boardAngleDeg).toBe(40);
+      expect(s.boardAngleFixed).toBe(true);
+      expect(s.targetGradeRange).toContain('6B+');
+    }
+
+    const sprayPlan = generateTrainingPlan({
+      athlete: { ...lowClimber, equipmentAccess: ['spray_wall'] },
+      goal: {
+        id: 'goal-spray',
+        type: 'difficulty_grade',
+        discipline: 'boulder',
+        targetBoulderIrcra: 17,
+        targetDate: '2027-04-18',
+        weeksAvailable: 12,
+        sessionsPerWeek: 4,
+        preferredModel: 'block',
+        preferredBoard: 'spraywall',
+      },
+      safety,
+    });
+    const spraySessions = sprayPlan.weeks.flatMap((w) => w.sessions).filter((s) => s.boardType === 'spraywall');
+    expect(spraySessions.length).toBeGreaterThan(0);
+    for (const s of spraySessions) {
+      expect(s.boardAngleDeg).toBeUndefined();
+      expect(s.boardAngleFixed).toBe(false);
+    }
+  });
 });

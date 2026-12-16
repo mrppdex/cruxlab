@@ -28,6 +28,7 @@ import { assessYouthAndFemaleSafety } from '../engine/safetyGuardrails';
 import type {
   AthleteProfile,
   BenchmarkTest,
+  ClimbingBoardType,
   DailyReadiness,
   Discipline,
   GradeScale,
@@ -79,7 +80,8 @@ const EQUIPMENT_OPTIONS: { id: string; label: string; hint: string }[] = [
   { id: '15mm_hangboard', label: '15mm Hangboard', hint: 'Smaller crimp edge' },
   { id: 'loading_pin', label: 'Loading Pin', hint: 'For weighted hangs / pulls' },
   { id: 'force_gauge', label: 'Force Gauge / Tindeq', hint: 'Live kg force & RFD' },
-  { id: 'kilter_board', label: 'Kilter / System Board', hint: 'Angle-adjustable board' },
+  { id: 'kilter_board', label: 'Kilterboard (Preferred)', hint: 'Angle-adjustable LED board (0–70°)' },
+  { id: 'moonboard', label: 'MoonBoard (40° Fixed)', hint: 'Fixed 40° benchmark board' },
   { id: 'spray_wall', label: 'Spray Wall', hint: 'Dense holds for circuits' },
   { id: 'lead_wall', label: 'Lead Wall', hint: 'Roped endurance climbing' },
   { id: 'pullup_bar', label: 'Pull-up Bar', hint: 'Pulling strength & core' },
@@ -1184,6 +1186,60 @@ export function ProfileSetupWizard({
                 );
               })}
             </div>
+
+            {draft.primaryDiscipline !== 'lead' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label htmlFor="wiz-preferred-board" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Preferred Board
+                  </label>
+                  <select
+                    id="wiz-preferred-board"
+                    value={draft.preferredBoard ?? 'auto'}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        preferredBoard: e.target.value as 'auto' | ClimbingBoardType,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)]"
+                  >
+                    <option value="auto">Auto (Kilterboard Preferred)</option>
+                    <option value="kilterboard">Kilterboard (Adjustable)</option>
+                    <option value="moonboard">MoonBoard (40° Fixed)</option>
+                    <option value="spraywall">Spray Wall</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="wiz-kilter-angle" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Kilterboard Angle
+                  </label>
+                  <select
+                    id="wiz-kilter-angle"
+                    value={
+                      typeof draft.kilterAngleDeg === 'number' && Number.isFinite(draft.kilterAngleDeg)
+                        ? String(draft.kilterAngleDeg)
+                        : 'auto'
+                    }
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        kilterAngleDeg: e.target.value === 'auto' ? undefined : Number(e.target.value),
+                      }))
+                    }
+                    disabled={draft.preferredBoard === 'moonboard' || draft.preferredBoard === 'spraywall'}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <option value="auto">Auto (by climber ability)</option>
+                    {[15, 20, 25, 30, 35, 40, 45, 50, 55, 60].map((deg) => (
+                      <option key={deg} value={String(deg)}>
+                        {deg}°
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

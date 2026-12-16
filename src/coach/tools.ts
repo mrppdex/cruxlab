@@ -27,6 +27,7 @@ import {
   summarizeCrossAppForCruxlab,
 } from '../lib/crossAppCoach';
 import type {
+  ClimbingBoardType,
   DailyReadiness,
   Discipline,
   GripType,
@@ -191,6 +192,17 @@ export const COACH_TOOL_DEFINITIONS: CoachToolDefinition[] = [
             enum: ['auto', 'block', 'conjugate', 'linear'],
           },
           totalWeeks: { type: 'integer', minimum: 4, maximum: 24 },
+          preferredBoard: {
+            type: 'string',
+            enum: ['auto', 'kilterboard', 'moonboard', 'spraywall'],
+            description: 'Preferred climbing board (Kilterboard is preferred by default; MoonBoard is fixed at 40°).',
+          },
+          kilterAngleDeg: {
+            type: ['integer', 'null'],
+            minimum: 10,
+            maximum: 60,
+            description: 'Optional Kilterboard angle in degrees (10-60 in 5° steps), or null to auto-adjust by ability.',
+          },
         },
         additionalProperties: false,
       },
@@ -728,6 +740,24 @@ export async function executeCoachTool(
       if (args.totalWeeks !== undefined) {
         const w = Math.round(Number(args.totalWeeks));
         if (Number.isFinite(w)) patch.totalWeeks = Math.max(4, Math.min(24, w));
+      }
+
+      if (args.preferredBoard !== undefined) {
+        const b = String(args.preferredBoard).trim() as 'auto' | ClimbingBoardType;
+        if (b === 'auto' || b === 'kilterboard' || b === 'moonboard' || b === 'spraywall') {
+          patch.preferredBoard = b;
+        }
+      }
+
+      if (args.kilterAngleDeg !== undefined) {
+        if (args.kilterAngleDeg === null) {
+          patch.kilterAngleDeg = null;
+        } else {
+          const ang = Number(args.kilterAngleDeg);
+          if (Number.isFinite(ang)) {
+            patch.kilterAngleDeg = Math.max(10, Math.min(60, Math.round(ang / 5) * 5));
+          }
+        }
       }
 
       if (Object.keys(patch).length === 0) {

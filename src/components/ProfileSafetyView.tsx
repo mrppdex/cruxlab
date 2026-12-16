@@ -25,6 +25,7 @@ import {
 import type { ExtendedClimbingStoreState } from '../store/useClimbingStore';
 import type {
   AthleteProfile,
+  ClimbingBoardType,
   CrossAppContextSummary,
   Discipline,
 } from '../types/climbing';
@@ -825,6 +826,104 @@ export function ProfileSafetyView({ store, crossAppContext = null }: ProfileSafe
                 · {restDayLabels.length} full rest {restDayLabels.length === 1 ? 'day' : 'days'} (
                 {restDayLabels.join(', ')}) — Saving automatically syncs your active Training Plan.
               </p>
+            </div>
+
+            {/* Board Setup & Kilterboard Angle */}
+            <div className="sm:col-span-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  Board Climbing Setup (Kilterboard, MoonBoard &amp; Spray Wall)
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  MoonBoard is fixed at 40°; Kilterboard angle &amp; grades adapt to ability
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'kilter_board', label: 'Kilterboard (Preferred)' },
+                  { id: 'moonboard', label: 'MoonBoard (40° Fixed)' },
+                  { id: 'spray_wall', label: 'Spray Wall' },
+                ].map((b) => {
+                  const access = draft.equipmentAccess ?? [];
+                  const active = access.includes(b.id);
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          equipmentAccess: active
+                            ? access.filter((id) => id !== b.id)
+                            : [...access, b.id],
+                        })
+                      }
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--accent-boulder)] bg-[var(--accent-boulder-soft)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                      }`}
+                    >
+                      {b.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="prof-board" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Preferred Board
+                  </label>
+                  <select
+                    id="prof-board"
+                    value={draft.preferredBoard ?? 'auto'}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        preferredBoard: e.target.value as 'auto' | ClimbingBoardType,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm"
+                  >
+                    <option value="auto">Auto (Kilterboard Preferred)</option>
+                    <option value="kilterboard">Kilterboard (Adjustable)</option>
+                    <option value="moonboard">MoonBoard (40° Fixed)</option>
+                    <option value="spraywall">Spray Wall</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="prof-kilter-angle" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                    Kilterboard Angle
+                  </label>
+                  <select
+                    id="prof-kilter-angle"
+                    value={
+                      typeof draft.kilterAngleDeg === 'number' && Number.isFinite(draft.kilterAngleDeg)
+                        ? String(draft.kilterAngleDeg)
+                        : 'auto'
+                    }
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        kilterAngleDeg: e.target.value === 'auto' ? undefined : Number(e.target.value),
+                      })
+                    }
+                    disabled={draft.preferredBoard === 'moonboard' || draft.preferredBoard === 'spraywall'}
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-sm disabled:opacity-50"
+                  >
+                    <option value="auto">Auto (by climber ability)</option>
+                    {[15, 20, 25, 30, 35, 40, 45, 50, 55, 60].map((deg) => (
+                      <option key={deg} value={String(deg)}>
+                        {deg}°
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
             </div>
           </div>
 

@@ -12,6 +12,8 @@ export type GradeScale = 'font' | 'v_scale' | 'french' | 'yds';
 
 export type Discipline = 'boulder' | 'lead' | 'combined';
 
+export type ClimbingBoardType = 'kilterboard' | 'moonboard' | 'spraywall';
+
 export type GripType = 'half_crimp' | 'open_hand' | 'full_crimp' | 'pinch' | 'sloper';
 
 export type ThemeMode = 'light' | 'dark';
@@ -34,6 +36,8 @@ export interface AthleteProfile {
   flashBoulderIrcra: number;
   onsightLeadIrcra: number;
   equipmentAccess: string[];
+  preferredBoard?: 'auto' | ClimbingBoardType;
+  kilterAngleDeg?: number;
   injuryNotes: string;
   menarcheAge?: number;
   updatedAt?: number;
@@ -196,6 +200,8 @@ export interface TrainingGoal {
   sessionsPerWeek: number;
   preferredTrainingDays?: number[];
   preferredModel: 'auto' | PeriodizationModel;
+  preferredBoard?: 'auto' | ClimbingBoardType;
+  kilterAngleDeg?: number;
   tuneUpCompDates?: string[];
 }
 
@@ -243,6 +249,10 @@ export interface SessionBlock {
   intensityPctMvc?: number;
   edgeMm?: number;
   gripType?: GripType;
+  boardType?: ClimbingBoardType;
+  boardAngleDeg?: number;
+  boardAngleFixed?: boolean;
+  targetGradeRange?: string;
   targetRpe: number;
   instructions: string;
   studyIds: string[];
@@ -312,6 +322,10 @@ export interface PlannedSession {
   blocks: SessionBlock[];
   safetyNotes: string[];
   studyIds: string[];
+  boardType?: ClimbingBoardType;
+  boardAngleDeg?: number;
+  boardAngleFixed?: boolean;
+  targetGradeRange?: string;
   completed?: boolean;
   linkedLogId?: string;
   orchestratedMeta?: OrchestratedMeta;

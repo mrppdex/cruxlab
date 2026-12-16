@@ -1,6 +1,7 @@
 import type {
   AthleteProfile,
   BenchmarkTest,
+  ClimbingBoardType,
   CoachMemoryItem,
   CoachingAppId,
   CrossAppContextSummary,
@@ -105,6 +106,8 @@ export interface CoachGoalPatch {
   preferredTrainingDays?: number[];
   periodizationModel?: 'auto' | PeriodizationModel;
   totalWeeks?: number;
+  preferredBoard?: 'auto' | ClimbingBoardType;
+  kilterAngleDeg?: number | null;
 }
 
 export interface CoachPeerNoteInput {

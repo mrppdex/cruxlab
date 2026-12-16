@@ -27,7 +27,7 @@ import { ircraToGradeLabel } from '../engine/grades';
 import { computeBanisterForecast, computeEwmaAcwrSeries } from '../engine/loadModel';
 import { computeGapAnalysis, computePillarScores } from '../engine/profiler';
 import { assessYouthAndFemaleSafety, computeReadinessScore } from '../engine/safetyGuardrails';
-import { formatBlockTiming } from '../engine/sessionLibrary';
+import { formatBlockTiming, formatBoardBadge } from '../engine/sessionLibrary';
 import {
   applyCrossAppToSafety,
   formatLocalIsoDate,
@@ -888,6 +888,8 @@ export function DashboardView({
                                 ''
                               )}
                               {block.edgeMm ? ` · ${block.edgeMm}mm` : ''}
+                              {block.boardType ? ` · ${formatBoardBadge(block.boardType, block.boardAngleDeg, block.boardAngleFixed)}` : ''}
+                              {block.targetGradeRange ? ` · ${block.targetGradeRange}` : ''}
                             </div>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">

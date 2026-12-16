@@ -1,10 +1,12 @@
 import type {
   AthleteProfile,
+  ClimbingBoardType,
   Discipline,
   PhaseType,
   PlannedSession,
   SessionBlock,
 } from '../types/climbing';
+import { ircraToGradeLabel } from './grades';
 
 export interface SessionBuildContext {
   idPrefix: string;
@@ -17,6 +19,156 @@ export interface SessionBuildContext {
   athlete?: AthleteProfile;
   isYouth?: boolean;
   discipline?: Discipline;
+  preferredBoard?: 'auto' | ClimbingBoardType;
+  kilterAngleDeg?: number;
+  boardSlotRole?: 'primary' | 'secondary' | 'endurance';
+}
+
+export interface BoardPrescription {
+  boardType: ClimbingBoardType;
+  boardLabel: string;
+  boardAngleDeg?: number;
+  boardAngleFixed: boolean;
+  angleLabel: string;
+  targetGradeRange: string;
+}
+
+function clampIrcraBound(n: number): number {
+  return Math.max(10, Math.min(31, Math.round(n)));
+}
+
+function formatBoardGradeRange(minIrcra: number, maxIrcra: number): string {
+  const lo = clampIrcraBound(minIrcra);
+  const hi = Math.max(lo, clampIrcraBound(maxIrcra));
+  const fontLo = ircraToGradeLabel(lo, 'font');
+  const fontHi = ircraToGradeLabel(hi, 'font');
+  const vLo = ircraToGradeLabel(lo, 'v_scale');
+  const vHi = ircraToGradeLabel(hi, 'v_scale');
+  const fontPart = fontLo === fontHi ? fontLo : `${fontLo}–${fontHi}`;
+  const vPart = vLo === vHi ? vLo : `${vLo}–${vHi}`;
+  return `${fontPart} (${vPart})`;
+}
+
+export function formatBoardBadge(
+  boardType?: ClimbingBoardType,
+  boardAngleDeg?: number,
+  boardAngleFixed?: boolean,
+): string {
+  if (!boardType) return '';
+  if (boardType === 'kilterboard') {
+    return boardAngleDeg !== undefined ? `Kilterboard · ${boardAngleDeg}°` : 'Kilterboard';
+  }
+  if (boardType === 'moonboard') {
+    return `MoonBoard · ${boardAngleDeg ?? 40}°${boardAngleFixed ? ' Fixed' : ''}`;
+  }
+  return 'Spray Wall';
+}
+
+export function resolveBoardPrescription(
+  ctx: SessionBuildContext,
+  intent: 'limit' | 'power' | 'volume' | 'power_endurance',
+): BoardPrescription {
+  const access = new Set(ctx.athlete?.equipmentAccess ?? []);
+  const hasKilter = access.has('kilter_board');
+  const hasMoon = access.has('moonboard');
+  const hasSpray = access.has('spray_wall');
+  const maxIrcra = ctx.athlete?.currentBoulderIrcra ?? 19;
+  const flashIrcra = ctx.athlete?.flashBoulderIrcra ?? Math.max(10, maxIrcra - 3);
+  const isYouth = ctx.isYouth ?? (ctx.athlete ? ctx.athlete.age < 19 : false);
+  const role = ctx.boardSlotRole ?? 'primary';
+
+  let boardType: ClimbingBoardType = 'kilterboard';
+  if (
+    ctx.preferredBoard === 'kilterboard' ||
+    ctx.preferredBoard === 'moonboard' ||
+    ctx.preferredBoard === 'spraywall'
+  ) {
+    boardType = ctx.preferredBoard;
+  } else if (role === 'endurance') {
+    boardType = hasSpray ? 'spraywall' : hasKilter ? 'kilterboard' : hasMoon ? 'moonboard' : 'kilterboard';
+  } else if (role === 'secondary') {
+    if (hasMoon && maxIrcra >= 15) {
+      boardType = 'moonboard';
+    } else if (hasKilter) {
+      boardType = 'kilterboard';
+    } else if (hasSpray) {
+      boardType = 'spraywall';
+    }
+  } else {
+    // Primary slot: Kilterboard is preferred whenever available or as default
+    boardType = hasKilter ? 'kilterboard' : hasSpray ? 'spraywall' : hasMoon ? 'moonboard' : 'kilterboard';
+  }
+
+  let boardAngleDeg: number | undefined;
+  let boardAngleFixed = false;
+
+  if (boardType === 'moonboard') {
+    boardAngleDeg = 40;
+    boardAngleFixed = true;
+  } else if (boardType === 'kilterboard') {
+    const explicit = ctx.kilterAngleDeg;
+    if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+      boardAngleDeg = Math.max(10, Math.min(60, Math.round(explicit / 5) * 5));
+    } else {
+      let baseAngle = 35;
+      if (maxIrcra <= 14) baseAngle = 20;
+      else if (maxIrcra <= 16) baseAngle = 30;
+      else if (maxIrcra <= 19) baseAngle = 35;
+      else if (maxIrcra <= 22) baseAngle = 40;
+      else if (maxIrcra <= 25) baseAngle = 45;
+      else baseAngle = 50;
+
+      const offset =
+        intent === 'volume'
+          ? -5
+          : intent === 'power_endurance'
+            ? 0
+            : isYouth || ctx.volumeMultiplier < 0.75
+              ? 0
+              : 5;
+      boardAngleDeg = Math.max(15, Math.min(60, baseAngle + offset));
+    }
+  }
+
+  let minGrade = maxIrcra - 1;
+  let maxGrade = maxIrcra + 1;
+  if (intent === 'power') {
+    minGrade = maxIrcra - 2;
+    maxGrade = maxIrcra;
+  } else if (intent === 'volume') {
+    minGrade = Math.max(10, flashIrcra - 2);
+    maxGrade = flashIrcra;
+  } else if (intent === 'power_endurance') {
+    minGrade = Math.max(10, maxIrcra - 3);
+    maxGrade = Math.max(11, maxIrcra - 2);
+  }
+
+  if (boardType === 'moonboard') {
+    minGrade = Math.max(16, minGrade);
+    maxGrade = Math.max(minGrade + 1, maxGrade);
+  }
+
+  const boardLabel =
+    boardType === 'kilterboard'
+      ? 'Kilterboard'
+      : boardType === 'moonboard'
+        ? 'MoonBoard'
+        : 'Spray Wall';
+  const angleLabel =
+    boardType === 'kilterboard'
+      ? `${boardAngleDeg}°`
+      : boardType === 'moonboard'
+        ? '40° Fixed'
+        : 'Custom Wall Angle';
+
+  return {
+    boardType,
+    boardLabel,
+    boardAngleDeg,
+    boardAngleFixed,
+    angleLabel,
+    targetGradeRange: formatBoardGradeRange(minGrade, maxGrade),
+  };
 }
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -70,6 +222,7 @@ function finalizeSession(
   focus: string,
   blocks: SessionBlock[],
   safetyNotes: string[] = [],
+  boardMeta?: Pick<PlannedSession, 'boardType' | 'boardAngleDeg' | 'boardAngleFixed' | 'targetGradeRange'>,
 ): PlannedSession {
   const targetDurationMin = blocks.reduce((acc, b) => acc + b.durationMin, 0);
   const weightedRpe =
@@ -105,6 +258,10 @@ function finalizeSession(
     blocks,
     safetyNotes,
     studyIds,
+    ...(boardMeta?.boardType ? { boardType: boardMeta.boardType } : {}),
+    ...(boardMeta?.boardAngleDeg !== undefined ? { boardAngleDeg: boardMeta.boardAngleDeg } : {}),
+    ...(boardMeta?.boardAngleFixed !== undefined ? { boardAngleFixed: boardMeta.boardAngleFixed } : {}),
+    ...(boardMeta?.targetGradeRange ? { targetGradeRange: boardMeta.targetGradeRange } : {}),
     completed: false,
   };
 }
@@ -112,7 +269,7 @@ function finalizeSession(
 function buildWarmupBlock(id: string, durationMin = 15, studyIds: string[] = ['levernier_2019']): SessionBlock {
   return {
     id,
-    name: 'Warm-Up: Shoulders, Hips & Easy Fingers',
+    name: 'Warm-Up: Shoulders, Hips & Progressive Easy Climbing',
     category: 'warmup',
     durationMin,
     sets: 1,
@@ -122,7 +279,7 @@ function buildWarmupBlock(id: string, durationMin = 15, studyIds: string[] = ['l
     gripType: 'open_hand',
     targetRpe: 4,
     instructions:
-      'Roll out your shoulders and hips, climb a few easy jug traverses to get warm, then do 3 short 5-second warm-up hangs on a big 20mm edge—starting easy and building up.',
+      'Mobilize shoulders and hips, climb 3–4 easy jug traverses to raise blood flow, then climb 3–4 progressive warm-up problems or easy board moves starting open-handed before trying hard crimps.',
     studyIds,
   };
 }
@@ -144,123 +301,15 @@ function buildCooldownBlock(id: string, durationMin = 10): SessionBlock {
   };
 }
 
-export function buildMaxFingerStrengthSession(ctx: SessionBuildContext): PlannedSession {
-  const hangSets = scaleSets(5, ctx.volumeMultiplier);
-  const rpe = scaleRpe(8.5, ctx.intensityMultiplier);
-  const intensityPctMvc = Math.min(90, Math.round(85 * ctx.intensityMultiplier));
+export function buildBoardLimitSession(ctx: SessionBuildContext): PlannedSession {
+  const board = resolveBoardPrescription(ctx, 'limit');
+  const boardBadge = formatBoardBadge(board.boardType, board.boardAngleDeg, board.boardAngleFixed);
 
   const blocks: SessionBlock[] = [
-    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['levernier_2019', 'michailov_2018']),
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 18, ['medernach_2016', 'levernier_2019']),
     {
-      id: `${ctx.idPrefix}-maxhang`,
-      name: 'Heavy Half-Crimp Hangs (18–20 mm Edge)',
-      category: 'finger_strength',
-      durationMin: scaleDuration(25, ctx.volumeMultiplier, 15),
-      sets: hangSets,
-      reps: 1,
-      workSec: 10,
-      restSec: 180,
-      intensityPctMvc,
-      edgeMm: 18,
-      gripType: 'half_crimp',
-      targetRpe: rpe,
-      instructions:
-        `Hang for 10 seconds in a clean half-crimp on an 18–20mm edge at ~${intensityPctMvc}% effort, then rest a full 3 minutes between sets. Keep your shoulders engaged and steady.`,
-      studyIds: ['lopez_rivera_2012', 'lopez_rivera_2019', 'michailov_2018'],
-    },
-    {
-      id: `${ctx.idPrefix}-pull`,
-      name: 'Strong Upper-Body Pull-Ups',
-      category: 'max_strength',
-      durationMin: scaleDuration(20, ctx.volumeMultiplier, 12),
-      sets: scaleSets(4, ctx.volumeMultiplier),
-      reps: 3,
-      workSec: 15,
-      restSec: 180,
-      targetRpe: scaleRpe(8.0, ctx.intensityMultiplier),
-      instructions:
-        'Do 3 heavy, controlled pull-ups (or hold 90°/120° lock-offs with your shoulders tucked down) and rest 3 minutes between sets.',
-      studyIds: ['balas_2012', 'stien_2021_rfd'],
-    },
-    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
-  ];
-
-  return finalizeSession(
-    ctx,
-    'strength',
-    'Heavy Finger Hangs & Pull-Ups',
-    'Build strong, snappy fingers on a flat 18–20mm edge',
-    blocks,
-    ['Give your fingers at least 48–72 hours of rest before your next heavy finger session.'],
-  );
-}
-
-export function buildPowerRfdSession(ctx: SessionBuildContext): PlannedSession {
-  const isYouth = ctx.isYouth ?? (ctx.athlete ? ctx.athlete.age < 19 : false);
-  const isLeadOnly = ctx.discipline === 'lead';
-
-  const blocks: SessionBlock[] = [
-    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['levernier_2019']),
-    {
-      id: `${ctx.idPrefix}-rfd`,
-      name: 'Quick Snap Finger Pulls (20 mm Edge)',
-      category: 'power_rfd',
-      durationMin: scaleDuration(20, ctx.volumeMultiplier, 12),
-      sets: scaleSets(4, ctx.volumeMultiplier),
-      reps: 3,
-      workSec: 3,
-      restSec: 120,
-      intensityPctMvc: Math.min(85, Math.round(80 * ctx.intensityMultiplier)),
-      edgeMm: 20,
-      gripType: 'half_crimp',
-      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
-      instructions:
-        'On a 20mm edge, pull as fast and hard as you can for 2–3 seconds from a relaxed hang to peak power, then rest 2 minutes.',
-      studyIds: ['levernier_2019', 'levernier_2021'],
-    },
-    {
-      id: `${ctx.idPrefix}-footon-power`,
-      name: isLeadOnly ? 'Feet-On Explosive Crux Recruitment Moves' : 'Feet-On Explosive Board Moves',
-      category: 'power_rfd',
-      durationMin: scaleDuration(30, ctx.volumeMultiplier, 15),
-      sets: scaleSets(5, ctx.volumeMultiplier),
-      reps: 2,
-      workSec: 20,
-      restSec: 150,
-      gripType: 'open_hand',
-      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
-      instructions: isLeadOnly
-        ? 'Do crisp dynamic deadpoints and fast latching moves on steep crux terrain while keeping your feet engaged for rapid recruitment.'
-        : 'Do dynamic deadpoints and big, snappy catches on a steep 35–45° board while keeping your feet on holds the whole time.',
-      studyIds: ['stien_2021_rfd', 'schoffl_2022_ajsm', 'schoffl_2022_csmr'],
-    },
-    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
-  ];
-
-  const safetyNote = isYouth
-    ? 'We use feet-on explosive bouldering instead of campus jumps to keep growing joints and fingers safe.'
-    : 'Feet-on explosive recruitment builds rapid finger force while minimizing shock load on finger pulleys and elbow tendons for long-term tendon longevity.';
-
-  return finalizeSession(
-    ctx,
-    'strength',
-    isLeadOnly
-      ? 'Fast Finger Pulls & Explosive Crux Power'
-      : 'Fast Finger Pulls & Explosive Bouldering',
-    isLeadOnly
-      ? 'Train quick, snappy finger power and dynamic crux latching'
-      : 'Train quick, snappy finger power and dynamic board moves',
-    blocks,
-    [safetyNote],
-  );
-}
-
-export function buildBoulderLimitSession(ctx: SessionBuildContext): PlannedSession {
-  const blocks: SessionBlock[] = [
-    buildWarmupBlock(`${ctx.idPrefix}-wu`, 18, ['medernach_2016']),
-    {
-      id: `${ctx.idPrefix}-limit`,
-      name: 'Hard Project Bouldering',
+      id: `${ctx.idPrefix}-board-limit`,
+      name: `${boardBadge} Limit Bouldering (${board.targetGradeRange})`,
       category: 'bouldering',
       durationMin: scaleDuration(45, ctx.volumeMultiplier, 20),
       sets: scaleSets(4, ctx.volumeMultiplier),
@@ -268,9 +317,194 @@ export function buildBoulderLimitSession(ctx: SessionBuildContext): PlannedSessi
       workSec: 30,
       restSec: 180,
       gripType: 'half_crimp',
+      boardType: board.boardType,
+      boardAngleDeg: board.boardAngleDeg,
+      boardAngleFixed: board.boardAngleFixed,
+      targetGradeRange: board.targetGradeRange,
       targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
       instructions:
-        'Pick 3–4 boulders right at or just above your limit (2–5 hard moves). Rest 3 minutes between real tries, and stop before your form gets sloppy.',
+        board.boardType === 'kilterboard'
+          ? `Set the Kilterboard to ${board.boardAngleDeg}° and project 3–4 hard problems in the ${board.targetGradeRange} range (3–6 hard moves). Rest 3 minutes between quality burns.`
+          : board.boardType === 'moonboard'
+            ? `On the fixed 40° MoonBoard, project 3–4 benchmark problems in the ${board.targetGradeRange} range. Rest 3 minutes between burns and keep form crisp.`
+            : `On the Spray Wall, pick 3–4 limit 3–6 move sequences in the ${board.targetGradeRange} range. Rest 3 minutes between tries.`,
+      studyIds: ['stien_2019', 'stien_2021_lead_boulder', 'medernach_2016'],
+    },
+    {
+      id: `${ctx.idPrefix}-tech`,
+      name: 'Footwork & Body-Tension Drills',
+      category: 'technical',
+      durationMin: scaleDuration(15, ctx.volumeMultiplier, 10),
+      sets: 2,
+      reps: 4,
+      workSec: 25,
+      restSec: 90,
+      gripType: 'open_hand',
+      targetRpe: 6.0,
+      instructions:
+        'Practice quiet feet, heel hooks, and toe-in body tension on submax problems so movement stays precise.',
+      studyIds: ['winkler_2022', 'draper_2015'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  return finalizeSession(
+    ctx,
+    'boulder',
+    `${boardBadge} Limit Bouldering`,
+    `High-recruitment limit problems (${board.targetGradeRange}) with full rest`,
+    blocks,
+    ['Give your fingers at least 48 hours of recovery before your next limit board session.'],
+    board,
+  );
+}
+
+export function buildBoardPowerSession(ctx: SessionBuildContext): PlannedSession {
+  const isYouth = ctx.isYouth ?? (ctx.athlete ? ctx.athlete.age < 19 : false);
+  const board = resolveBoardPrescription(ctx, 'power');
+  const boardBadge = formatBoardBadge(board.boardType, board.boardAngleDeg, board.boardAngleFixed);
+
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['levernier_2019']),
+    {
+      id: `${ctx.idPrefix}-board-power`,
+      name: `${boardBadge} Feet-On Explosive Moves (${board.targetGradeRange})`,
+      category: 'power_rfd',
+      durationMin: scaleDuration(40, ctx.volumeMultiplier, 20),
+      sets: scaleSets(5, ctx.volumeMultiplier),
+      reps: 2,
+      workSec: 20,
+      restSec: 150,
+      gripType: 'open_hand',
+      boardType: board.boardType,
+      boardAngleDeg: board.boardAngleDeg,
+      boardAngleFixed: board.boardAngleFixed,
+      targetGradeRange: board.targetGradeRange,
+      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
+      instructions:
+        board.boardType === 'kilterboard'
+          ? `Set the Kilterboard to ${board.boardAngleDeg}° and perform dynamic deadpoints and fast, accurate latches on ${board.targetGradeRange} boulders while keeping feet engaged.`
+          : board.boardType === 'moonboard'
+            ? `On the fixed 40° MoonBoard, climb snappy dynamic problems (${board.targetGradeRange}) focusing on explosive hip drive and fast hand latching with feet on.`
+            : `On the Spray Wall, link 2–4 explosive feet-on deadpoints and dynamic catches (${board.targetGradeRange}) with 2.5 minutes rest.`,
+      studyIds: ['stien_2021_rfd', 'levernier_2019', 'schoffl_2022_ajsm'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  const safetyNote = isYouth
+    ? 'We use feet-on explosive board bouldering instead of campus jumps to keep growing joints and fingers safe.'
+    : 'Feet-on explosive board moves build rapid recruitment while minimizing shock load on finger pulleys and elbow tendons.';
+
+  return finalizeSession(
+    ctx,
+    'boulder',
+    `${boardBadge} Explosive Power`,
+    `Train snappy recruitment and dynamic latching (${board.targetGradeRange})`,
+    blocks,
+    [safetyNote],
+    board,
+  );
+}
+
+export function buildBoardVolumeSession(ctx: SessionBuildContext): PlannedSession {
+  const board = resolveBoardPrescription(ctx, 'volume');
+  const boardBadge = formatBoardBadge(board.boardType, board.boardAngleDeg, board.boardAngleFixed);
+
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15),
+    {
+      id: `${ctx.idPrefix}-board-flash`,
+      name: `${boardBadge} Flash & Mileage Circuit (${board.targetGradeRange})`,
+      category: 'bouldering',
+      durationMin: scaleDuration(40, ctx.volumeMultiplier, 20),
+      sets: scaleSets(3, ctx.volumeMultiplier),
+      reps: 4,
+      workSec: 35,
+      restSec: 90,
+      gripType: 'open_hand',
+      boardType: board.boardType,
+      boardAngleDeg: board.boardAngleDeg,
+      boardAngleFixed: board.boardAngleFixed,
+      targetGradeRange: board.targetGradeRange,
+      targetRpe: scaleRpe(6.5, ctx.intensityMultiplier),
+      instructions:
+        board.boardType === 'kilterboard'
+          ? `Set the Kilterboard to ${board.boardAngleDeg}° and climb 10–12 flash-level boulders (${board.targetGradeRange}) with clean, controlled feet and 90s rest.`
+          : board.boardType === 'moonboard'
+            ? `On the fixed 40° MoonBoard, climb 8–10 submaximal problems (${board.targetGradeRange}) prioritizing first-try precision.`
+            : `On the Spray Wall, link 10–12 submax 5–7 move boulders (${board.targetGradeRange}) focusing on smooth pacing and open-hand efficiency.`,
+      studyIds: ['medernach_2016', 'winkler_2022', 'draper_2015'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  return finalizeSession(
+    ctx,
+    'boulder',
+    `${boardBadge} Flash Volume`,
+    `Build movement mileage and first-try efficiency (${board.targetGradeRange})`,
+    blocks,
+    [],
+    board,
+  );
+}
+
+export function buildLeadDynamicCruxSession(ctx: SessionBuildContext): PlannedSession {
+  const isYouth = ctx.isYouth ?? (ctx.athlete ? ctx.athlete.age < 19 : false);
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['levernier_2019']),
+    {
+      id: `${ctx.idPrefix}-lead-dyn-crux`,
+      name: 'Feet-On Explosive Lead Crux Recruitment',
+      category: 'lead_climbing',
+      durationMin: scaleDuration(40, ctx.volumeMultiplier, 20),
+      sets: scaleSets(4, ctx.volumeMultiplier),
+      reps: 2,
+      workSec: 35,
+      restSec: 180,
+      gripType: 'open_hand',
+      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
+      instructions:
+        'Practice crisp dynamic deadpoints and fast latching through steep lead crux sequences (6–8 moves) while keeping feet engaged and resting 3 minutes between efforts.',
+      studyIds: ['stien_2021_rfd', 'levernier_2021', 'winkler_2022'],
+    },
+    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
+  ];
+
+  const safetyNote = isYouth
+    ? 'Feet-on crux recruitment keeps dynamic lead power safe for growing joints and fingers.'
+    : 'Feet-on crux recruitment builds rapid latching power while protecting finger pulleys and elbow tendons.';
+
+  return finalizeSession(
+    ctx,
+    'lead',
+    'Explosive Lead Crux Power',
+    'Train fast crux latching and dynamic movement on steep lead terrain',
+    blocks,
+    [safetyNote],
+  );
+}
+
+export function buildBoulderLimitSession(ctx: SessionBuildContext): PlannedSession {
+  const maxIrcra = ctx.athlete?.currentBoulderIrcra ?? 19;
+  const targetGradeRange = formatBoardGradeRange(maxIrcra - 1, maxIrcra + 1);
+  const blocks: SessionBlock[] = [
+    buildWarmupBlock(`${ctx.idPrefix}-wu`, 18, ['medernach_2016']),
+    {
+      id: `${ctx.idPrefix}-limit`,
+      name: `Hard Project Bouldering (${targetGradeRange})`,
+      category: 'bouldering',
+      durationMin: scaleDuration(45, ctx.volumeMultiplier, 20),
+      sets: scaleSets(4, ctx.volumeMultiplier),
+      reps: 3,
+      workSec: 30,
+      restSec: 180,
+      gripType: 'half_crimp',
+      targetGradeRange,
+      targetRpe: scaleRpe(8.5, ctx.intensityMultiplier),
+      instructions:
+        `Pick 3–4 gym boulders in the ${targetGradeRange} range (2–5 hard moves). Rest 3 minutes between real tries, and stop before your form gets sloppy.`,
       studyIds: ['stien_2019', 'stien_2021_lead_boulder', 'medernach_2016'],
     },
     {
@@ -295,17 +529,22 @@ export function buildBoulderLimitSession(ctx: SessionBuildContext): PlannedSessi
     ctx,
     'boulder',
     'Hard Project Bouldering & Body Tension',
-    'Try your hardest moves with full rest and sharp technique',
+    `Try your hardest gym moves (${targetGradeRange}) with full rest and sharp technique`,
     blocks,
+    [],
+    { targetGradeRange },
   );
 }
 
 export function buildBoulderVolumeSession(ctx: SessionBuildContext): PlannedSession {
+  const maxIrcra = ctx.athlete?.currentBoulderIrcra ?? 19;
+  const flashIrcra = ctx.athlete?.flashBoulderIrcra ?? Math.max(10, maxIrcra - 3);
+  const targetGradeRange = formatBoardGradeRange(Math.max(10, flashIrcra - 2), flashIrcra);
   const blocks: SessionBlock[] = [
     buildWarmupBlock(`${ctx.idPrefix}-wu`, 15),
     {
       id: `${ctx.idPrefix}-flash`,
-      name: 'Flash & Onsight Boulder Circuit',
+      name: `Flash & Onsight Boulder Circuit (${targetGradeRange})`,
       category: 'bouldering',
       durationMin: scaleDuration(45, ctx.volumeMultiplier, 20),
       sets: scaleSets(3, ctx.volumeMultiplier),
@@ -313,9 +552,10 @@ export function buildBoulderVolumeSession(ctx: SessionBuildContext): PlannedSess
       workSec: 35,
       restSec: 90,
       gripType: 'open_hand',
-      targetRpe: scaleRpe(7.0, ctx.intensityMultiplier),
+      targetGradeRange,
+      targetRpe: scaleRpe(6.5, ctx.intensityMultiplier),
       instructions:
-        'Climb 10–12 different boulders around your flash level. Spend 60 seconds reading each climb from the ground first, then aim to send it cleanly on try one.',
+        `Climb 10–12 different gym boulders around ${targetGradeRange}. Spend 60 seconds reading each climb from the ground first, then aim to send it cleanly on try one.`,
       studyIds: ['medernach_2016', 'winkler_2022', 'draper_2015'],
     },
     buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
@@ -325,17 +565,21 @@ export function buildBoulderVolumeSession(ctx: SessionBuildContext): PlannedSess
     ctx,
     'boulder',
     'Flash-Style Bouldering & Movement Variety',
-    'Climb lots of different styles cleanly on your first try',
+    `Climb lots of different styles cleanly on your first try (${targetGradeRange})`,
     blocks,
+    [],
+    { targetGradeRange },
   );
 }
 
 export function buildBoulderPowerEnduranceSession(ctx: SessionBuildContext): PlannedSession {
+  const board = resolveBoardPrescription(ctx, 'power_endurance');
+  const boardBadge = formatBoardBadge(board.boardType, board.boardAngleDeg, board.boardAngleFixed);
   const blocks: SessionBlock[] = [
     buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['medernach_2016']),
     {
       id: `${ctx.idPrefix}-boulder-4x4`,
-      name: 'Boulder 4×4 Power-Endurance & Density Circuits',
+      name: `${boardBadge} 4×4 Power-Endurance & Density (${board.targetGradeRange})`,
       category: 'bouldering',
       durationMin: scaleDuration(35, ctx.volumeMultiplier, 20),
       sets: scaleSets(4, ctx.volumeMultiplier),
@@ -343,9 +587,17 @@ export function buildBoulderPowerEnduranceSession(ctx: SessionBuildContext): Pla
       workSec: 35,
       restSec: 180,
       gripType: 'half_crimp',
+      boardType: board.boardType,
+      boardAngleDeg: board.boardAngleDeg,
+      boardAngleFixed: board.boardAngleFixed,
+      targetGradeRange: board.targetGradeRange,
       targetRpe: scaleRpe(8.0, ctx.intensityMultiplier),
       instructions:
-        'Pick 4 boulders ~2 grades below your max and climb them back-to-back with minimal rest, then rest 3–4 minutes between sets. Stay crisp and efficient as pump builds.',
+        board.boardType === 'kilterboard'
+          ? `Set the Kilterboard to ${board.boardAngleDeg}° and pick 4 problems in the ${board.targetGradeRange} range. Climb them back-to-back with minimal rest, then rest 3–4 minutes between sets.`
+          : board.boardType === 'moonboard'
+            ? `On the fixed 40° MoonBoard, link 4 problems in the ${board.targetGradeRange} range back-to-back with minimal rest, then rest 3–4 minutes between sets.`
+            : `On the Spray Wall, link 4 circuits in the ${board.targetGradeRange} range back-to-back with minimal rest, then rest 3–4 minutes between sets.`,
       studyIds: ['medernach_2016', 'giles_2019', 'giles_2021', 'macleod_2007'],
     },
     buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
@@ -354,9 +606,11 @@ export function buildBoulderPowerEnduranceSession(ctx: SessionBuildContext): Pla
   return finalizeSession(
     ctx,
     'boulder',
-    'Boulder 4×4 Power-Endurance & Density',
-    'Build anaerobic boulder capacity and fast recovery between hard efforts',
+    `${boardBadge} 4×4 Power-Endurance & Density`,
+    `Build anaerobic boulder capacity (${board.targetGradeRange}) and fast recovery between hard efforts`,
     blocks,
+    [],
+    board,
   );
 }
 
@@ -373,7 +627,7 @@ export function buildLeadOnsightVolumeSession(ctx: SessionBuildContext): Planned
       workSec: 300,
       restSec: 360,
       gripType: 'open_hand',
-      targetRpe: scaleRpe(7.0, ctx.intensityMultiplier),
+      targetRpe: scaleRpe(6.5, ctx.intensityMultiplier),
       instructions:
         'Climb 4 unfamiliar lead routes around your onsight grade. Spend 3–5 minutes reading sequences, clipping stances, and shake-out rests from the ground before tying in.',
       studyIds: ['winkler_2022', 'fryer_2015', 'balas_2021', 'draper_2015'],
@@ -495,38 +749,6 @@ export function buildLeadAnaerobicSession(ctx: SessionBuildContext): PlannedSess
   );
 }
 
-export function buildIntermittentCfSession(ctx: SessionBuildContext): PlannedSession {
-  const blocks: SessionBlock[] = [
-    buildWarmupBlock(`${ctx.idPrefix}-wu`, 15, ['giles_2021']),
-    {
-      id: `${ctx.idPrefix}-cf-repeaters`,
-      name: '7s On / 3s Off Repeater Hangs (20 mm Edge)',
-      category: 'endurance',
-      durationMin: scaleDuration(25, ctx.volumeMultiplier, 15),
-      sets: scaleSets(4, ctx.volumeMultiplier),
-      reps: 8,
-      workSec: 7,
-      restSec: 3,
-      intensityPctMvc: Math.min(75, Math.round(65 * ctx.intensityMultiplier)),
-      edgeMm: 20,
-      gripType: 'half_crimp',
-      targetRpe: scaleRpe(7.5, ctx.intensityMultiplier),
-      instructions:
-        'Do 4 sets of 8 reps: hang for 7 seconds on a 20mm edge at ~60–70% effort, then shake out for 3 seconds. Rest 3 minutes between sets.',
-      studyIds: ['giles_2021', 'balas_2016', 'macleod_2007'],
-    },
-    buildCooldownBlock(`${ctx.idPrefix}-cd`, 10),
-  ];
-
-  return finalizeSession(
-    ctx,
-    'strength',
-    '7s On / 3s Off Forearm Endurance Repeaters',
-    'Help your forearms recover faster between hard moves',
-    blocks,
-  );
-}
-
 export function buildMobilityAntagonistSession(ctx: SessionBuildContext): PlannedSession {
   const blocks: SessionBlock[] = [
     {
@@ -544,17 +766,18 @@ export function buildMobilityAntagonistSession(ctx: SessionBuildContext): Planne
       studyIds: ['schoffl_2020', 'elliott_sale_2021'],
     },
     {
-      id: `${ctx.idPrefix}-antag`,
-      name: 'Push & Core Balance Circuit',
-      category: 'conditioning',
+      id: `${ctx.idPrefix}-traverse`,
+      name: 'Easy Open-Hand Movement & Recovery Traverse',
+      category: 'technical',
       durationMin: 20,
       sets: 3,
-      reps: 10,
-      workSec: 40,
-      restSec: 45,
-      targetRpe: 4.5,
+      reps: 1,
+      workSec: 240,
+      restSec: 90,
+      gripType: 'open_hand',
+      targetRpe: 4.0,
       instructions:
-        'Do shoulder external rotations, push-ups or dips, reverse wrist curls, and hollow-body holds. Grab a good snack or meal after to refuel!',
+        'Climb easy open-hand traverses focusing on quiet feet and relaxed breathing. (Dedicated fingerboard & strength sessions are scheduled in Fieldwork.)',
       studyIds: ['schoffl_2020', 'mountjoy_2023'],
     },
   ];
@@ -562,8 +785,8 @@ export function buildMobilityAntagonistSession(ctx: SessionBuildContext): Planne
   return finalizeSession(
     ctx,
     'recovery',
-    'Mobility, Shoulder Balance & Recovery',
-    'Keep your joints healthy, muscles balanced, and body fueled',
+    'Mobility, Easy Traverse & Active Recovery',
+    'Keep your joints mobile, movement relaxed, and body fueled',
     blocks,
   );
 }
