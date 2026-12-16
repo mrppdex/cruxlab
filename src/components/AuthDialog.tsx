@@ -3,13 +3,18 @@ import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
+  Copy,
+  ExternalLink,
+  KeyRound,
   RefreshCw,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   cloudSync,
   type CloudIdentityCapabilities,
   type CloudSyncStatus,
+  type McpTokenMetadata,
 } from '../lib/cloudSync';
 
 export interface AuthDialogProps {
@@ -48,6 +53,22 @@ export function AuthDialog({
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
+  const mcpLabelId = useId();
+  const mcpExpiryId = useId();
+  const [mcpTokens, setMcpTokens] = useState<McpTokenMetadata[]>([]);
+  const [mcpEndpoints, setMcpEndpoints] = useState<{ proxy: string; direct: string }>({
+    proxy: '',
+    direct: '',
+  });
+  const [mcpLoading, setMcpLoading] = useState(false);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [mcpLabel, setMcpLabel] = useState('');
+  const [mcpExpiryDays, setMcpExpiryDays] = useState<string>('');
+  const [mcpCreating, setMcpCreating] = useState(false);
+  const [mcpRevokingId, setMcpRevokingId] = useState<string | null>(null);
+  const [revealedMcpToken, setRevealedMcpToken] = useState<string | null>(null);
+  const [copiedMcpKind, setCopiedMcpKind] = useState<'token' | 'json' | null>(null);
+
   const cloudUser = cloudStatus.user;
 
   useEffect(() => {
@@ -59,10 +80,45 @@ export function AuthDialog({
       setNotice(null);
       setPassword('');
       void cloudSync.getCapabilities().then((c) => setCaps(c));
-    } else if (dialog.open) {
-      dialog.close();
+    } else {
+      setRevealedMcpToken(null);
+      setCopiedMcpKind(null);
+      if (dialog.open) dialog.close();
     }
   }, [open, initialMode]);
+
+  useEffect(() => {
+    if (!open || !cloudUser) {
+      if (!cloudUser) {
+        setMcpTokens([]);
+        setRevealedMcpToken(null);
+        setCopiedMcpKind(null);
+        setMcpError(null);
+      }
+      return;
+    }
+    let cancelled = false;
+    setMcpLoading(true);
+    setMcpError(null);
+    void cloudSync
+      .listMcpTokens()
+      .then((res) => {
+        if (cancelled) return;
+        setMcpTokens((res.tokens || []).filter((t) => !t.revokedAt));
+        setMcpEndpoints(res.endpoints || { proxy: '', direct: '' });
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setMcpTokens([]);
+        setMcpError(err?.message || 'MCP keys unavailable offline or on local host.');
+      })
+      .finally(() => {
+        if (!cancelled) setMcpLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, cloudUser]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -70,6 +126,8 @@ export function AuthDialog({
 
     const handleClose = () => {
       dialog.returnValue = '';
+      setRevealedMcpToken(null);
+      setCopiedMcpKind(null);
       onClose();
     };
     dialog.addEventListener('close', handleClose);
@@ -165,6 +223,79 @@ export function AuthDialog({
     }
   };
 
+  const formatMcpDate = (iso: string | null) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+    return d.toISOString().slice(0, 10);
+  };
+
+  const handleCreateMcpKey = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = mcpLabel.trim();
+    if (!trimmed || mcpCreating) return;
+    setMcpCreating(true);
+    setMcpError(null);
+    setCopiedMcpKind(null);
+    try {
+      const expiresInDays = mcpExpiryDays ? Number(mcpExpiryDays) : null;
+      const res = await cloudSync.createMcpToken({
+        label: trimmed,
+        expiresInDays,
+      });
+      setRevealedMcpToken(res.token);
+      setMcpLabel('');
+      setMcpTokens((prev) => [res.key, ...prev.filter((k) => k.id !== res.key.id)]);
+    } catch (err: any) {
+      setMcpError(err?.message || 'Failed to create MCP key.');
+    } finally {
+      setMcpCreating(false);
+    }
+  };
+
+  const handleRevokeMcpKey = async (id: string) => {
+    if (mcpRevokingId) return;
+    setMcpRevokingId(id);
+    setMcpError(null);
+    try {
+      await cloudSync.revokeMcpToken(id);
+      setMcpTokens((prev) => prev.filter((k) => k.id !== id));
+    } catch (err: any) {
+      setMcpError(err?.message || 'Failed to revoke MCP key.');
+    } finally {
+      setMcpRevokingId(null);
+    }
+  };
+
+  const handleCopyMcp = async (kind: 'token' | 'json') => {
+    if (!revealedMcpToken || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    const endpoint = mcpEndpoints.proxy || mcpEndpoints.direct || 'https://www.pawelpiela.com/api/mcp';
+    const text =
+      kind === 'token'
+        ? revealedMcpToken
+        : JSON.stringify(
+            {
+              mcpServers: {
+                'paweldos-training': {
+                  type: 'http',
+                  url: endpoint,
+                  headers: {
+                    Authorization: `Bearer ${revealedMcpToken}`,
+                  },
+                },
+              },
+            },
+            null,
+            2,
+          );
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedMcpKind(kind);
+    } catch {
+      setMcpError('Clipboard write failed.');
+    }
+  };
+
   const heading = cloudUser
     ? 'PAWEL-DOS Cloud Account'
     : mode === 'invite'
@@ -230,6 +361,137 @@ export function AuthDialog({
               )}
             </div>
 
+            {/* MCP Access Keys Card */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 text-sm font-semibold">
+                  <KeyRound className="h-4 w-4 text-[var(--accent-lead)]" aria-hidden="true" />
+                  MCP Access Keys
+                </span>
+                <a
+                  href="/#mcp-keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent-lead)] hover:underline"
+                >
+                  Manage on PAWEL-DOS -&gt;
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+
+              <form onSubmit={handleCreateMcpKey} className="flex flex-wrap items-end gap-2">
+                <div className="flex-1 min-w-[140px] space-y-1">
+                  <label htmlFor={mcpLabelId} className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                    Key Label
+                  </label>
+                  <input
+                    id={mcpLabelId}
+                    type="text"
+                    required
+                    value={mcpLabel}
+                    onChange={(e) => setMcpLabel(e.target.value)}
+                    placeholder="e.g. Claude Desktop"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
+                  />
+                </div>
+                <div className="w-28 space-y-1">
+                  <label htmlFor={mcpExpiryId} className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                    Expires
+                  </label>
+                  <select
+                    id={mcpExpiryId}
+                    value={mcpExpiryDays}
+                    onChange={(e) => setMcpExpiryDays(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-lead)]"
+                  >
+                    <option value="">Never</option>
+                    <option value="30">30d</option>
+                    <option value="90">90d</option>
+                    <option value="365">365d</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={mcpCreating || !mcpLabel.trim()}
+                  className="rounded-lg bg-[var(--accent-lead)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                >
+                  {mcpCreating ? 'Creating...' : 'Create Key'}
+                </button>
+              </form>
+
+              {revealedMcpToken && (
+                <div className="rounded-lg border border-[var(--accent-optimal-border)] bg-[var(--accent-optimal-soft)] p-3 space-y-2">
+                  <div className="text-[11px] font-semibold text-[var(--accent-optimal)]">
+                    Copy this key now — it will only be shown once.
+                  </div>
+                  <div className="font-mono-telemetry text-[11px] break-all rounded bg-[var(--bg-surface)] px-2 py-1.5 border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                    {revealedMcpToken}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMcp('token')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      {copiedMcpKind === 'token' ? 'Copied Token' : 'Copy Token'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMcp('json')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      {copiedMcpKind === 'json' ? 'Copied MCP JSON' : 'Copy MCP JSON'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mcpError && (
+                <div className="text-xs text-[var(--accent-risk)]">{mcpError}</div>
+              )}
+
+              {mcpLoading ? (
+                <div className="text-xs text-[var(--text-muted)]">Loading keys...</div>
+              ) : mcpTokens.length === 0 ? (
+                <div className="text-xs text-[var(--text-muted)]">No active MCP keys yet.</div>
+              ) : (
+                <ul className="space-y-1.5">
+                  {mcpTokens.map((k) => {
+                    const lastUsed = formatMcpDate(k.lastUsedAt);
+                    const expires = formatMcpDate(k.expiresAt);
+                    return (
+                      <li
+                        key={k.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--text-primary)] truncate">
+                            {k.label}
+                          </div>
+                          <div className="font-mono-telemetry text-[11px] text-[var(--text-muted)]">
+                            {k.tokenPrefix}... · {lastUsed ? `used ${lastUsed}` : 'never used'} ·{' '}
+                            {expires ? `exp ${expires}` : 'no expiry'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={mcpRevokingId === k.id}
+                          onClick={() => void handleRevokeMcpKey(k.id)}
+                          aria-label={`Revoke ${k.label}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--accent-risk)] hover:bg-[var(--accent-risk-soft)] cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          {mcpRevokingId === k.id ? 'Revoking...' : 'Revoke'}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+
             {notice && (
               <div
                 role={notice.kind === 'error' ? 'alert' : 'status'}
@@ -275,6 +537,8 @@ export function AuthDialog({
                 onClick={async () => {
                   setSubmitting(true);
                   try {
+                    setRevealedMcpToken(null);
+                    setCopiedMcpKind(null);
                     await cloudSync.signOut();
                     dialogRef.current?.close();
                   } finally {
